@@ -39,12 +39,15 @@ DEFAULT_COA: tuple[tuple[str, str, str], ...] = (
     ("1200", "Employee Loan Receivable", "ASSET"),
     ("2100", "Airfare Entitlement Liability", "LIABILITY"),
     ("4000", "Airfare Ticket Expense", "EXPENSE"),
+    ("3200", "Opening Balance Equity", "EQUITY"),
     ("5000", "Loan Interest Income", "REVENUE"),
 )
 
 CODE_CASH = "1000"
 CODE_TICKET_RECV = "1100"
 CODE_LOAN_RECV = "1200"
+CODE_ENTITLEMENT_LIABILITY = "2100"
+CODE_OPENING = "3200"
 CODE_TICKET_EXPENSE = "4000"
 
 _META = MetaData()
@@ -121,7 +124,7 @@ def tables_ready(session: Session) -> bool:
 
 
 def ensure_default_coa(
-    session: Session, company_id: UUID | str, *, actor: str = "system"
+    session: Session, company_id: str, *, actor: str = "system"
 ) -> list[dict[str, Any]]:
     """Idempotently seed the default airfare/loan chart of accounts."""
     if not tables_ready(session):
@@ -176,7 +179,7 @@ def ensure_default_coa(
     return list_accounts(session, company_id)
 
 
-def list_accounts(session: Session, company_id: UUID | str | None = None) -> list[dict[str, Any]]:
+def list_accounts(session: Session, company_id: str | None = None) -> list[dict[str, Any]]:
     if not tables_ready(session):
         return []
     from sqlalchemy import text
@@ -218,7 +221,7 @@ def _account_by_code(session: Session, company_id: str, code: str) -> dict[str, 
 def post_journal(
     session: Session,
     *,
-    company_id: UUID | str,
+    company_id: str,
     entry_date: date,
     narration: str,
     source_type: str,
@@ -302,7 +305,7 @@ def post_journal(
 def post_ticket_issue(
     session: Session,
     *,
-    company_id: UUID | str,
+    company_id: str,
     employee_id: UUID | str,
     ticket_id: str,
     entry_date: date,
@@ -311,23 +314,49 @@ def post_ticket_issue(
     employee_payable: Decimal,
     ticket_cost: Decimal,
     excess_handling: str | None,
+    entitlement_drawn: Decimal | None = None,
     actor: str = "system",
 ) -> dict[str, Any] | None:
-    """Post GL for a ticket issue. Returns None when amounts are all zero."""
+    """Post GL for a ticket issue. Returns None when amounts are all zero.
+
+    Airfare balance deduction (``entitlement_drawn``) releases liability 2100 into
+    expense 4000 (non-cash). Company payout / loan / receivable drive cash.
+    """
     payout = _q2(Decimal(str(company_payout or 0)))
     loan = _q2(Decimal(str(loan_principal or 0)))
     receivable = _q2(Decimal(str(employee_payable or 0)))
+    drawn = _q2(Decimal(str(entitlement_drawn or 0)))
     handling = (excess_handling or "").upper()
-    if "SELF" in handling or handling in {"SELF_PAID", "ENTITLEMENT_AMOUNT"}:
+    # SELF_PAID_FULL may store fare−pot in excess_cost as a pot marker — never a loan.
+    if handling in {"SELF_PAID_FULL", "EMPLOYEE_FULL"}:
+        loan = Decimal("0.00")
+        receivable = Decimal("0.00")
+        drawn = Decimal("0.00")  # pot kept — no liability release
+    elif handling == "SELF_PAID":
+        receivable = Decimal("0.00")  # cash at counter, not AR
+    elif handling == "ENTITLEMENT_AMOUNT":
         receivable = Decimal("0.00")
     if "LOAN" in handling or handling == "CONVERT_TO_LOAN":
         receivable = Decimal("0.00")
     if "COMPANY" in handling and "PAID" in handling:
         loan = Decimal("0.00")
         receivable = Decimal("0.00")
+        drawn = Decimal("0.00")  # pot kept
         payout = _q2(Decimal(str(ticket_cost or payout)))
 
     lines: list[tuple[str, Decimal, Decimal, str]] = []
+    if drawn > 0:
+        lines.append(
+            (CODE_TICKET_EXPENSE, drawn, Decimal("0"), "Airfare balance deduction")
+        )
+        lines.append(
+            (
+                CODE_ENTITLEMENT_LIABILITY,
+                Decimal("0"),
+                drawn,
+                "Entitlement liability applied",
+            )
+        )
     if payout > 0:
         lines.append((CODE_TICKET_EXPENSE, payout, Decimal("0"), "Company airfare payout"))
     if loan > 0:
@@ -335,9 +364,10 @@ def post_ticket_issue(
     if receivable > 0:
         lines.append((CODE_TICKET_RECV, receivable, Decimal("0"), "Employee ticket receivable"))
     cash_out = payout + loan + receivable
-    if cash_out <= 0:
+    if cash_out > 0:
+        lines.append((CODE_CASH, Decimal("0"), cash_out, "Bank / cash settlement"))
+    if not lines:
         return None
-    lines.append((CODE_CASH, Decimal("0"), cash_out, "Bank / cash settlement"))
     return post_journal(
         session,
         company_id=company_id,
@@ -351,10 +381,97 @@ def post_ticket_issue(
     )
 
 
+def post_ticket_issue_reversal(
+    session: Session,
+    *,
+    company_id: str,
+    employee_id: UUID | str,
+    ticket_id: str,
+    entry_date: date,
+    company_payout: Decimal,
+    loan_principal: Decimal | None,
+    employee_payable: Decimal,
+    ticket_cost: Decimal,
+    excess_handling: str | None,
+    entitlement_drawn: Decimal | None = None,
+    actor: str = "system",
+) -> dict[str, Any] | None:
+    """Reverse a ticket_issue journal when the ticket is rejected before payment."""
+    if journal_exists_for_source(
+        session, source_type="ticket_issue_reversal", source_id=str(ticket_id)
+    ):
+        return None
+    if not journal_exists_for_source(
+        session, source_type="ticket_issue", source_id=str(ticket_id)
+    ):
+        return None
+    payout = _q2(Decimal(str(company_payout or 0)))
+    loan = _q2(Decimal(str(loan_principal or 0)))
+    receivable = _q2(Decimal(str(employee_payable or 0)))
+    drawn = _q2(Decimal(str(entitlement_drawn or 0)))
+    handling = (excess_handling or "").upper()
+    if handling in {"SELF_PAID_FULL", "EMPLOYEE_FULL"}:
+        loan = Decimal("0.00")
+        receivable = Decimal("0.00")
+        drawn = Decimal("0.00")
+    elif handling == "SELF_PAID":
+        receivable = Decimal("0.00")
+    elif handling == "ENTITLEMENT_AMOUNT":
+        receivable = Decimal("0.00")
+    if "LOAN" in handling or handling == "CONVERT_TO_LOAN":
+        receivable = Decimal("0.00")
+    if "COMPANY" in handling and "PAID" in handling:
+        loan = Decimal("0.00")
+        receivable = Decimal("0.00")
+        drawn = Decimal("0.00")
+        payout = _q2(Decimal(str(ticket_cost or payout)))
+
+    lines: list[tuple[str, Decimal, Decimal, str]] = []
+    if drawn > 0:
+        lines.append(
+            (
+                CODE_TICKET_EXPENSE,
+                Decimal("0"),
+                drawn,
+                "Airfare balance deduction reversed",
+            )
+        )
+        lines.append(
+            (
+                CODE_ENTITLEMENT_LIABILITY,
+                drawn,
+                Decimal("0"),
+                "Entitlement liability restored",
+            )
+        )
+    if payout > 0:
+        lines.append((CODE_TICKET_EXPENSE, Decimal("0"), payout, "Company airfare payout reversed"))
+    if loan > 0:
+        lines.append((CODE_LOAN_RECV, Decimal("0"), loan, "Employee loan receivable reversed"))
+    if receivable > 0:
+        lines.append((CODE_TICKET_RECV, Decimal("0"), receivable, "Employee ticket receivable reversed"))
+    cash_out = payout + loan + receivable
+    if cash_out > 0:
+        lines.append((CODE_CASH, cash_out, Decimal("0"), "Bank / cash settlement restored"))
+    if not lines:
+        return None
+    return post_journal(
+        session,
+        company_id=company_id,
+        entry_date=entry_date,
+        narration=f"Ticket issue reversed {ticket_id}",
+        source_type="ticket_issue_reversal",
+        source_id=str(ticket_id),
+        employee_id=str(employee_id),
+        lines=lines,
+        actor=actor,
+    )
+
+
 def post_loan_disbursement(
     session: Session,
     *,
-    company_id: UUID | str,
+    company_id: str,
     employee_id: UUID | str,
     loan_id: str,
     entry_date: date,
@@ -381,10 +498,75 @@ def post_loan_disbursement(
     )
 
 
+def post_loan_opening(
+    session: Session,
+    *,
+    company_id: str,
+    employee_id: UUID | str,
+    loan_id: str,
+    entry_date: date,
+    outstanding: Decimal,
+    actor: str = "system",
+) -> dict[str, Any] | None:
+    """Brought-forward loan: Dr Loan Receivable / Cr Opening Balance Equity.
+
+    Cash is not touched. The amount is what is still owed, not the original principal,
+    so a loan that was partly repaid before go-live does not leave the bank twice
+    or overstate the receivable.
+    """
+    amount = _q2(Decimal(str(outstanding or 0)))
+    if amount <= 0:
+        return None
+    return post_journal(
+        session,
+        company_id=company_id,
+        entry_date=entry_date,
+        narration=f"Opening loan balance {loan_id}",
+        source_type="loan_opening",
+        source_id=str(loan_id),
+        employee_id=str(employee_id),
+        lines=[
+            (CODE_LOAN_RECV, amount, Decimal("0"), "Loan still outstanding"),
+            (CODE_OPENING, Decimal("0"), amount, "Brought forward"),
+        ],
+        actor=actor,
+    )
+
+
+def post_loan_opening_reversal(
+    session: Session,
+    *,
+    company_id: str,
+    employee_id: UUID | str,
+    loan_id: str,
+    entry_date: date,
+    outstanding: Decimal,
+    actor: str = "system",
+) -> dict[str, Any] | None:
+    """Undo an opening-loan journal when that loan is removed."""
+    amount = _q2(Decimal(str(outstanding or 0)))
+    if amount <= 0:
+        return None
+    return post_journal(
+        session,
+        company_id=company_id,
+        entry_date=entry_date,
+        narration=f"Opening loan balance reversed {loan_id}",
+        source_type="loan_opening_reversal",
+        source_id=str(loan_id),
+        employee_id=str(employee_id),
+        lines=[
+            (CODE_OPENING, amount, Decimal("0"), "Brought forward reversed"),
+            (CODE_LOAN_RECV, Decimal("0"), amount, "Loan receivable reversed"),
+        ],
+        actor=actor,
+    )
+
+
 def post_loan_recovery(
     session: Session,
     *,
-    company_id: UUID | str,
+    company_id: str,
     employee_id: UUID | str,
     loan_id: str,
     payment_id: str,
@@ -412,8 +594,40 @@ def post_loan_recovery(
     )
 
 
+def post_loan_recovery_reversal(
+    session: Session,
+    *,
+    company_id: str,
+    employee_id: UUID | str,
+    loan_id: str,
+    payment_id: str,
+    entry_date: date,
+    amount: Decimal,
+    reason: str = "",
+    actor: str = "system",
+) -> dict[str, Any] | None:
+    """Undo a recovery posting (edited or deleted EMI payment): Dr Loan Receivable / Cr Cash."""
+    paid = _q2(Decimal(str(amount or 0)))
+    if paid <= 0:
+        return None
+    return post_journal(
+        session,
+        company_id=company_id,
+        entry_date=entry_date,
+        narration=f"Loan recovery reversal {loan_id} / {payment_id} {reason}".strip(),
+        source_type="loan_recovery_reversal",
+        source_id=str(payment_id),
+        employee_id=str(employee_id),
+        lines=[
+            (CODE_LOAN_RECV, paid, Decimal("0"), "Loan receivable restored"),
+            (CODE_CASH, Decimal("0"), paid, "Cash receipt reversed"),
+        ],
+        actor=actor,
+    )
+
+
 def trial_balance(
-    session: Session, company_id: UUID | str, *, as_of: date | None = None
+    session: Session, company_id: str, *, as_of: date | None = None
 ) -> dict[str, Any]:
     """Trial balance by account (debits / credits / net)."""
     empty = {
@@ -495,7 +709,7 @@ def trial_balance(
 
 def ledger_report(
     session: Session,
-    company_id: UUID | str,
+    company_id: str,
     *,
     account_code: str | None = None,
     from_date: date | None = None,
@@ -580,7 +794,7 @@ def journal_exists_for_source(
 
 def backfill_from_operations(
     session: Session,
-    company_id: UUID | str,
+    company_id: str,
     *,
     actor: str = "system",
     limit: int = 200,
@@ -646,6 +860,7 @@ def backfill_from_operations(
                     employee_payable=ticket.employee_payable,
                     ticket_cost=ticket.ticket_cost,
                     excess_handling=ticket.excess_handling,
+                    entitlement_drawn=ticket.entitlement,
                     actor=actor,
                 )
             if result:

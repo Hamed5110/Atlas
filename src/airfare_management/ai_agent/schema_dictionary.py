@@ -386,6 +386,8 @@ REPORT_DATASETS: frozenset[str] = frozenset(
         "opening-balances",
         "entitlements",
         "ticket-register",
+        "travel-summary",
+        "ticket-cost",
         "loan-outstanding",
         "loan-statement",
         "liability-projections",
@@ -393,6 +395,17 @@ REPORT_DATASETS: frozenset[str] = frozenset(
         "airfare-payable",
         "airfare-payable-summary",
         "airfare-payable-exceptions",
+        "airfare-amount-balance",
+        "hcm-attendance",
+        "tt-latecomers",
+        "tt-absences",
+        "tt-missing-punch",
+        "tt-employee-summary",
+        "tt-department-summary",
+        "tt-muster-roll",
+        "tt-early-out",
+        "tt-overtime",
+        "tt-absence-pattern",
     }
 )
 

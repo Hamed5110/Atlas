@@ -85,10 +85,13 @@ def advance_ticket(
     """Apply a sequence of ticket status transitions."""
     current = ticket
     for status in statuses:
+        body: dict[str, object] = {"status": status}
+        if status == "rejected":
+            body["reason"] = "Test rejection — policy / coverage"
         response = client.patch(
             f"/v1/tickets/{current['id']}/status",
             headers={**headers, "If-Match": str(current["version"])},
-            json={"status": status},
+            json=body,
         )
         assert response.status_code == 200, response.text
         current = response.json()

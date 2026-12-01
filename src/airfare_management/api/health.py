@@ -32,7 +32,15 @@ def register_health_routes(
 
     @app.get("/health/ready")
     def ready(session: Session = Depends(get_session)) -> JSONResponse:
-        """Readiness: database, Redis, and Celery worker availability."""
+        """Kubernetes-style readiness: database, Redis, and Celery worker availability.
+
+        Note: lightweight ``GET /ready`` (in main) only checks the database and is
+        appropriate for desktop / local boot. This ``/health/ready`` probe also
+        requires Redis + a reachable Celery worker and returns HTTP 503 when any
+        required check is down (status body may still say ``degraded``). Desktop
+        operators who do not run Celery should use ``/ready`` or treat Celery
+        ``down`` as expected until workers are started.
+        """
         checks: dict[str, str] = {}
         try:
             session.scalar(text("SELECT 1"))

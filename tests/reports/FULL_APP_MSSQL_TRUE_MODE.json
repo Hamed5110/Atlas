@@ -1,0 +1,307 @@
+{
+  "mode": "full-app-mssql-true",
+  "checks": [
+    {
+      "name": "DB01_mssql_only",
+      "ok": true,
+      "detail": "mssql+pyodbc://sa:***@127.0.0.1/HCM_Airfare_Management?driver=ODBC+Driver+18+for+SQ"
+    },
+    {
+      "name": "DB02_dialect",
+      "ok": true,
+      "detail": "mssql"
+    },
+    {
+      "name": "DB03_tables",
+      "ok": true,
+      "detail": "count=52"
+    },
+    {
+      "name": "DB04_db_name",
+      "ok": true,
+      "detail": "HCM_Airfare_Management"
+    },
+    {
+      "name": "DB05_fk_count",
+      "ok": true,
+      "detail": "fk=48"
+    },
+    {
+      "name": "DB06_orphans",
+      "ok": true,
+      "detail": "orphans={'employees.company': 0, 'tickets.employee': 0, 'loans.employee': 0, 'tt_days.employee': 0}"
+    },
+    {
+      "name": "DB07_fk_index_coverage",
+      "ok": true,
+      "detail": "fks_without_supporting_index_col=0"
+    },
+    {
+      "name": "P01_this_week",
+      "ok": true,
+      "detail": "2026-09-14->2026-09-16"
+    },
+    {
+      "name": "P02_last_month",
+      "ok": true,
+      "detail": "2026-08-01->2026-08-31"
+    },
+    {
+      "name": "API00_live",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "AUTH01_invalid",
+      "ok": true,
+      "detail": "HTTP 401"
+    },
+    {
+      "name": "AUTH02_valid",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "AUTH03_me",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "AUTH04_bad_token",
+      "ok": true,
+      "detail": "HTTP 401"
+    },
+    {
+      "name": "API01_companies",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "API02_company_id",
+      "ok": true,
+      "detail": "0001"
+    },
+    {
+      "name": "SCR_dashboard",
+      "ok": true,
+      "detail": "HTTP 200 /v1/dashboard"
+    },
+    {
+      "name": "SCR_employees",
+      "ok": true,
+      "detail": "HTTP 200 /v1/employees?limit=20"
+    },
+    {
+      "name": "SCR_opening_balances",
+      "ok": true,
+      "detail": "HTTP 200 /v1/opening-balances"
+    },
+    {
+      "name": "SCR_loans",
+      "ok": true,
+      "detail": "HTTP 200 /v1/loans"
+    },
+    {
+      "name": "SCR_ess",
+      "ok": true,
+      "detail": "HTTP 200 /v1/ess/requests"
+    },
+    {
+      "name": "SCR_rates",
+      "ok": true,
+      "detail": "HTTP 200 /v1/entitlement-rates"
+    },
+    {
+      "name": "SCR_tickets",
+      "ok": true,
+      "detail": "HTTP 200 /v1/tickets"
+    },
+    {
+      "name": "SCR_lookups",
+      "ok": true,
+      "detail": "HTTP 200 /v1/lookup-types"
+    },
+    {
+      "name": "SCR_users",
+      "ok": true,
+      "detail": "HTTP 200 /v1/users"
+    },
+    {
+      "name": "SCR_audit",
+      "ok": true,
+      "detail": "HTTP 200 /v1/audit"
+    },
+    {
+      "name": "SCR_settings",
+      "ok": true,
+      "detail": "HTTP 200 /v1/settings"
+    },
+    {
+      "name": "SCR_preferences",
+      "ok": true,
+      "detail": "HTTP 200 /v1/preferences/effective"
+    },
+    {
+      "name": "SCR_documents",
+      "ok": true,
+      "detail": "HTTP 200 /v1/documents"
+    },
+    {
+      "name": "SCR_report_templates",
+      "ok": true,
+      "detail": "HTTP 200 /v1/report-templates"
+    },
+    {
+      "name": "SCR_backups",
+      "ok": true,
+      "detail": "HTTP 200 /v1/admin/backups"
+    },
+    {
+      "name": "SCR_tt_health",
+      "ok": true,
+      "detail": "HTTP 200 /v1/time-tracking/health?company_id=0001"
+    },
+    {
+      "name": "SCR_tt_days",
+      "ok": true,
+      "detail": "HTTP 200 /v1/time-tracking/days?company_id=0001&date_from=2026-09-19&date_to=2026-09-19&limit=50"
+    },
+    {
+      "name": "SCR_tt_shifts",
+      "ok": true,
+      "detail": "HTTP 200 /v1/time-tracking/shifts?company_id=0001"
+    },
+    {
+      "name": "SCR_tt_alert_settings",
+      "ok": true,
+      "detail": "HTTP 200 /v1/time-tracking/alert-settings?company_id=0001"
+    },
+    {
+      "name": "RPT_hcm-attendance",
+      "ok": true,
+      "detail": "HTTP 200 count=1296"
+    },
+    {
+      "name": "RPT_tt-latecomers",
+      "ok": true,
+      "detail": "HTTP 200 count=4"
+    },
+    {
+      "name": "RPT_tt-absences",
+      "ok": true,
+      "detail": "HTTP 200 count=446"
+    },
+    {
+      "name": "RPT_tt-missing-punch",
+      "ok": true,
+      "detail": "HTTP 200 count=201"
+    },
+    {
+      "name": "RPT_tt-employee-summary",
+      "ok": true,
+      "detail": "HTTP 200 count=216"
+    },
+    {
+      "name": "RPT_tt-department-summary",
+      "ok": true,
+      "detail": "HTTP 200 count=9"
+    },
+    {
+      "name": "PER_today",
+      "ok": true,
+      "detail": "HTTP 200 count=216"
+    },
+    {
+      "name": "PER_this_week",
+      "ok": true,
+      "detail": "HTTP 200 count=216"
+    },
+    {
+      "name": "PER_this_month",
+      "ok": true,
+      "detail": "HTTP 200 count=216"
+    },
+    {
+      "name": "PER_last_week",
+      "ok": true,
+      "detail": "HTTP 200 count=216"
+    },
+    {
+      "name": "PER_last_month",
+      "ok": true,
+      "detail": "HTTP 200 count=0"
+    },
+    {
+      "name": "EXP_xlsx",
+      "ok": true,
+      "detail": "HTTP 200 bytes=5552"
+    },
+    {
+      "name": "EXP_pdf",
+      "ok": true,
+      "detail": "HTTP 200 bytes=52239"
+    },
+    {
+      "name": "ISO_company",
+      "ok": true,
+      "detail": "only_1_company_skip_cross_check"
+    },
+    {
+      "name": "ADM_backups",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "MRG_gone",
+      "ok": true,
+      "detail": "HTTP 404"
+    },
+    {
+      "name": "MRG_ui_gone",
+      "ok": true,
+      "detail": "HTTP 404"
+    },
+    {
+      "name": "UI_login",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "UI_dashboard",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "UI_employees",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "UI_time-tracking",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "UI_reports",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "UI_settings",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "UI_backups",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "ERR_bad_erase_confirm",
+      "ok": true,
+      "detail": "HTTP 422 body={\"detail\":[{\"type\":\"literal_error\",\"loc\":[\"body\",\"confirm\"],\"msg\":\"Input should be 'ERASE_ALL_DATA'\",\"input\":\"NOPE\",\"ctx"
+    }
+  ],
+  "verdict": "GREEN",
+  "bugs": []
+}

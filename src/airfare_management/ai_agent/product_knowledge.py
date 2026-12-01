@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from airfare_management.infrastructure.schema import AiLearningEventRow
 
-KNOWLEDGE_VERSION = "atlas-hcm-local-brain-v9"
+KNOWLEDGE_VERSION = "atlas-hcm-local-brain-v23"
 
 # Nav-aligned module map (atlas-next). Self-description source of truth.
 # Summaries are operator-first: screen → what to click → outcome (TRUE MODE easy path).
@@ -44,7 +44,8 @@ MODULE_CATALOG: list[dict[str, Any]] = [
         "title": "Opening Balances",
         "summary": (
             "Per-year opening days/amounts. New/Edit/Delete or import Excel before "
-            "calculating entitlement on Allocation."
+            "calculating entitlement on Allocation. Opening days are capped at Settings "
+            "Maximum balance (60 days); anything above is not carried."
         ),
     },
     {
@@ -63,7 +64,8 @@ MODULE_CATALOG: list[dict[str, Any]] = [
         "summary": (
             "Main ticket desk: Calculate entitlement → choose excess settlement "
             "(Self paid / Company paid / Make loan / Entitlement amount) → Issue ticket → "
-            "Print A4 PDF. Continuous engine — no year-end wipe."
+            "Print A4 PDF. Rolling balance: capped at 60 days, no year-end wipe, a ticket "
+            "uses what it needs and the rest is kept."
         ),
     },
     {
@@ -71,8 +73,11 @@ MODULE_CATALOG: list[dict[str, Any]] = [
         "route": "/allocation",
         "title": "Modern entitlement",
         "summary": (
-            "Continuous accrual in the airfare cycle (default calendar 1 Jan–31 Dec; "
-            "optional joining-date). Use Rates + Allocation. Period-end UI is removed."
+            "Rolling entitlement (live since 4 Nov 2026): one continuous days balance, "
+            "2.5 days per 30 days of service, capped at Settings Maximum balance (60 days), "
+            "never wiped at year end and never expiring. A ticket draws what it needs; "
+            "the leftover is kept and earning restarts the day after the travel date. "
+            "Calendar (1 Jan-31 Dec cycle) stays selectable in Settings."
         ),
     },
     {
@@ -88,13 +93,40 @@ MODULE_CATALOG: list[dict[str, Any]] = [
         "id": "offer_letters",
         "route": "/offer-letters",
         "title": "Offer Letters",
-        "summary": "Compose offer letter vouchers with company letterhead/logo; Preview and Issue PDF.",
+        "summary": (
+            "Compose Focus Soft bilingual offer (EN left | AR right); Preview/Issue A4 PDF; "
+            "optional Send WhatsApp with PDF. Red Team: verify_offer_contract_print_redteam.py."
+        ),
+    },
+    {
+        "id": "whatsapp",
+        "route": "/settings",
+        "title": "WhatsApp Evolution",
+        "summary": (
+            "Settings → WhatsApp panel: create instance, QR, default recipients. "
+            "Allocation Issue and Document Studio can attach A4 PDF via Evolution. "
+            "After reboot: Start Evolution on this server (Settings), or start-evolution.ps1 / "
+            "Install-ATLAS-Evolution-Startup.ps1. Remote: AIRFARE_EVOLUTION_BASE_URL. "
+            "Wrong port: Settings → WhatsApp → Check ports → Apply. "
+            "Red Team: verify_whatsapp_evolution_redteam_vv.py."
+        ),
     },
     {
         "id": "contracts",
         "route": "/contracts",
         "title": "Employment Contracts",
         "summary": "Limited/unlimited contracts using the same document studio as offer letters.",
+    },
+    {
+        "id": "hr_forms",
+        "route": "/hr-forms",
+        "title": "HR Form Schema Builder",
+        "summary": (
+            "Design field schemas + A4 print layout for Offer Letter, Contracts, warnings, "
+            "increments, certificates, notices. Expand a field → set zone/width/align/format "
+            "or apply a preset → Save schema. Seed defaults creates missing kinds. "
+            "Custom fields need Print on PDF (print_include) to appear on the letter."
+        ),
     },
     {
         "id": "ess",
@@ -110,7 +142,10 @@ MODULE_CATALOG: list[dict[str, Any]] = [
         "route": "/reports",
         "title": "Reports",
         "summary": (
-            "Run catalog reports (payable, tickets, loans…) or Report Designer; "
+            "Travel registers first: Ticket Standard (full Allocation detail), "
+            "New Ticket (Pending) (draft/submitted, upcoming travel only), "
+            "Ticket Cost (Settlement money — Net amount = Company pays, last column), "
+            "Travel Summary (leave desk). Then loans, commission, time tracking, insights. "
             "Export PDF/Excel. Agent can draft a designer handoff from AI Insights."
         ),
     },
@@ -141,8 +176,9 @@ MODULE_CATALOG: list[dict[str, Any]] = [
         "route": "/settings",
         "title": "Settings",
         "summary": (
-            "Company profile + logos (MSSQL) and rule engine (accrual, cycle calendar vs "
-            "joining-date, caps). Save after edits."
+            "Company profile + logos (MSSQL) and rule engine. Entitlement Method & Limits: "
+            "method (Rolling / Calendar), Maximum balance (days), Rolling go-live date, "
+            "Maximum payout (BHD for a full balance). Also accrual, cycle, caps. Save after edits."
         ),
     },
     {
@@ -185,6 +221,16 @@ MODULE_CATALOG: list[dict[str, Any]] = [
         "summary": "Advanced: set payroll run + fiscal year → Export entitlement transactions to payroll log.",
     },
     {
+        "id": "time_tracking",
+        "route": "/time-tracking",
+        "title": "Time Tracking",
+        "summary": (
+            "Biometric sync + HCM Attendance Date-Wise report (PDF/Excel from MSSQL). "
+            "WhatsApp late digests as PDF: RM=team only, HR=all. No Emp Department column. "
+            "Self-repair: heal_attendance_report_contract."
+        ),
+    },
+    {
         "id": "backups",
         "route": "/backups",
         "title": "Backup & Restore",
@@ -196,6 +242,59 @@ MODULE_CATALOG: list[dict[str, Any]] = [
 ]
 
 PRODUCT_CAPABILITIES: list[dict[str, Any]] = [
+    {
+        "id": "tt_hcm_attendance_report",
+        "area": "Time Tracking / Attendance Report",
+        "module": "time_tracking",
+        "summary": (
+            "HCM Attendance Date-Wise report from one MSSQL DB (tt_attendance_days + employees + shifts). "
+            "Columns: Name, Code, Date, Day, Shift, TimeIn, TimeOut, Late, Status, Reporting To, "
+            "Department, Nationality. Emp Department is forbidden (duplicate). "
+            "PDF for distribution/WhatsApp; XLSX for analysis only. "
+            "WA digests: RM scoped to reportees; HR gets all. "
+            "Local AI learn: product:tt_hcm_attendance_report + heal_attendance_report_contract."
+        ),
+        "mssql": {
+            "database": "HCM_Airfare_Management (single DB)",
+            "tables": [
+                "tt_attendance_days",
+                "tt_shifts",
+                "tt_employee_shifts",
+                "tt_alert_logs",
+                "tt_alert_queue",
+                "employees",
+                "companies",
+                "ai_learning_events",
+            ],
+            "notes": "All attendance report data joins live in the same MSSQL database; no secondary DB.",
+        },
+        "apis": [
+            "GET /v1/time-tracking/days",
+            "GET /v1/time-tracking/report.pdf",
+            "GET /v1/time-tracking/report.xlsx",
+            "POST /v1/time-tracking/alerts/test-send",
+            "POST /v1/time-tracking/alerts/process-queue",
+        ],
+        "rules": [
+            "Never include Emp Department column.",
+            "Late shown as HH:MM clock.",
+            "Reporting To resolved from employees.reporting_officer_id.",
+            "WhatsApp attachments: PDF only (XLSX blocked by gates).",
+            "RM PDF = team only; HR PDF = all due rows.",
+            "On column-contract drift, call heal_attendance_report_contract and re-learn product knowledge.",
+        ],
+        "research_notes": [
+            "Operator late.xlsx Attendance_DateWise_Report (minus Emp Department)",
+            "Odoo/OCA hr_attendance_report: IN/OUT/hours/department",
+            "PravahERP / Clockify / ChecadorCumbres attendance column sets",
+            "Evolution sendMedia document PDF",
+        ],
+        "self_repair": {
+            "probe": "airfare_management.application.time_tracking_ops.heal_attendance_report_contract",
+            "kb_key": "attendance_report_columns",
+            "learn_event": "product:tt_hcm_attendance_report",
+        },
+    },
     {
         "id": "company_profile_crud",
         "area": "Settings / Company Profile",
@@ -322,7 +421,9 @@ PRODUCT_CAPABILITIES: list[dict[str, Any]] = [
         "module": "offer_letters",
         "summary": (
             "HR vouchers (offer letters, limited/unlimited contracts) in dbo.documents. "
-            "Employee is optional (pre-hire). Letterhead uses company logo from MSSQL."
+            "Employee is optional (pre-hire). Letterhead uses company logo from MSSQL. "
+            "Print: Focus Soft dual frame EN LEFT | AR RIGHT; Western amounts; "
+            "Employer | stamp | Employee; no valid-until / experience bullets."
         ),
         "mssql": {
             "table": "documents",
@@ -347,11 +448,25 @@ PRODUCT_CAPABILITIES: list[dict[str, Any]] = [
             "GET/POST /v1/documents",
             "GET/PUT /v1/documents/{id}",
             "POST /v1/documents/preview",
+            "POST /v1/documents/{id}/whatsapp",
         ],
         "rules": [
             "Party fields can come from voucher form without Employee Master.",
             "Arabic reshaping + Traditional Arabic / Tahoma fonts for PDF.",
-            "CR/address appear in footer when set on company.",
+            "CR/address appear in footer / stamp when set on company.",
+            "Logic: EN left, AR right; amounts LTR Western; no valid-until; no experience conditions.",
+            "Algorithm: validate params → Jinja Focus Soft → Chromium A4 → optional WhatsApp fanout.",
+            "Print extras from HR Form Builder (print_include) land in middle/footer/signatures zones.",
+            "Company logo on letterhead comes from Settings/Companies — not a form field.",
+        ],
+        "how_to": [
+            "Open Offer Letters",
+            "Select company (logo/address)",
+            "Fill EN + AR fields",
+            "Preview",
+            "Issue PDF",
+            "Optional Send WhatsApp",
+            "To change print extras: HR Form Builder → Offer Letter / Contracts → Save schema",
         ],
         "keywords": [
             "offer letter",
@@ -362,6 +477,232 @@ PRODUCT_CAPABILITIES: list[dict[str, Any]] = [
             "letterhead",
             "pdf",
             "joining date",
+            "focus soft",
+            "bilingual",
+            "alignment",
+            "print format",
+            "form builder",
+        ],
+    },
+    {
+        "id": "hr_form_builder_printformat",
+        "area": "HR Form Builder / Print Format",
+        "module": "hr_forms",
+        "summary": (
+            "Self-serve schemas for Offer Letter, Contracts, and lifecycle letters "
+            "(warning, increment, experience, relieving, disciplinary, promotion, mistake fine). "
+            "Each field has print_zone, width, align, label position, format, size, spacing, "
+            "border, role, and presets. Template-bound keys stay in the letter body; "
+            "new custom fields need print_include=true to print. Soft-delete never hard-drops keys."
+        ),
+        "mssql": {
+            "table": "hr_form_definitions",
+            "columns": [
+                "id",
+                "kind",
+                "name",
+                "description",
+                "fields",
+                "version",
+                "deleted_at",
+            ],
+            "soft_delete": True,
+        },
+        "apis": [
+            "GET /v1/hr-lifecycle/forms",
+            "GET /v1/hr-lifecycle/forms/{id}",
+            "POST /v1/hr-lifecycle/forms",
+            "PUT /v1/hr-lifecycle/forms/{id}",
+            "POST /v1/hr-lifecycle/forms/seed",
+            "DELETE /v1/hr-lifecycle/forms/{id}/fields/{key}",
+            "GET /v1/hr-lifecycle/kinds",
+        ],
+        "rules": [
+            "Kinds: offer_letter, contract, warning_letter, salary_increment, "
+            "experience_certificate, relieving_certificate, disciplinary_notice, "
+            "promotion_notice, mistake_with_fine.",
+            "Print zones: header | particulars | middle | footer | signatures | hidden.",
+            "Seeded/template-bound fields print via Jinja body; extras need print_include.",
+            "Widths half/third/quarter pack side-by-side on the next band.",
+            "Presets (detail_row, amount_right, …) patch several print_* keys at once.",
+            "Logo + CR on letterhead = company profile; Form Builder does not upload logos.",
+            "Soft-delete field → inactive; orphan merge tokens render empty (legacy PDFs safe).",
+            "Algorithm: edit schema → Save → Preview/Issue document → Chromium A4 uses print_layout.",
+        ],
+        "how_to": [
+            "Open HR Form Builder (/hr-forms)",
+            "Seed defaults if Offer Letter / Contracts missing",
+            "Select a form kind",
+            "Add field (key, type, required) or expand existing",
+            "Set print zone / width / align / format — or Apply preset",
+            "For new custom fields: enable Print on PDF (print_include)",
+            "Save schema",
+            "Preview on Offer Letters / Contracts / lifecycle letter screen",
+        ],
+        "keywords": [
+            "hr form builder",
+            "form builder",
+            "print format",
+            "printformat",
+            "print zone",
+            "print_include",
+            "schema",
+            "offer letter form",
+            "contract form",
+            "warning letter form",
+            "field layout",
+            "preset",
+            "letterhead",
+            "hr forms",
+            "new form",
+            "modify print",
+        ],
+    },
+    {
+        "id": "whatsapp_evolution",
+        "area": "WhatsApp / Evolution",
+        "module": "whatsapp",
+        "summary": (
+            "Evolution API on :8080 sends text/templates/media. Atlas BFF under /v1/admin/wa/* "
+            "and POST /v1/webhook/evolution. Attachment gates block CSV/XLSX. Nonce 48h + JID "
+            "match + CTA JWT jti. Logic decides allow/refuse; algorithms Issue→PDF→sendMedia."
+        ),
+        "mssql": {
+            "table": "audit_log",
+            "columns": ["action", "entity_type", "payload"],
+            "notes": "Outbound WhatsApp events audited; Redis used for nonce/outbox when configured.",
+            "soft_delete": False,
+        },
+        "apis": [
+            "GET /v1/admin/wa/status",
+            "POST /v1/admin/wa/instances",
+            "POST /v1/admin/wa/send/test",
+            "POST /v1/admin/wa/send/media",
+            "POST /v1/webhook/evolution",
+            "POST /v1/documents/{id}/whatsapp",
+        ],
+        "rules": [
+            "Logic W-L01: evolution_disabled → skip send, do not pretend success.",
+            "Logic W-L02: spreadsheet attachments forbidden.",
+            "Logic W-L03: unsigned webhook → 401/403.",
+            "Logic W-L04/05: expired nonce / jid_mismatch → reject Approve.",
+            "Algorithm W-A03: Issue ticket → ONE PDF pack (slip+ticket+leave) → send_media once.",
+            "Logic W-L06: never send A4 slip and merged pack as two WhatsApp attachments.",
+            "After reboot: start-service.ps1 ensures Evolution + optional Ollama; "
+            "task ATLAS Evolution 8080/8485; or remote AIRFARE_EVOLUTION_BASE_URL.",
+        ],
+        "how_to": [
+            "Open Allocation WhatsApp desk (/allocation/whatsapp) — set single_pack",
+            "Or Settings → WhatsApp panel for connection/QR",
+            "Ensure Evolution :8080 or :8485 up (never 5432)",
+            "Create/connect instance (QR)",
+            "Issue allocation with Notify WhatsApp — chat shows text + one PDF",
+        ],
+        "research_notes": [
+            "Meta WhatsApp utility DOCUMENT templates: one PDF header per message.",
+            "Evolution sendMedia: one file + caption per call — duplicate PDFs confuse approvers.",
+            "Meta WhatsApp webhooks: verify signature; return 200 then process async; idempotent duplicates.",
+        ],
+        "keywords": [
+            "whatsapp",
+            "evolution",
+            "qr",
+            "send media",
+            "pdf whatsapp",
+            "merged pack",
+            "single attachment",
+            "allocation whatsapp",
+            "webhook",
+            "nonce",
+            "approve",
+            "recipients",
+            "reboot",
+        ],
+    },
+    {
+        "id": "redteam_vv_logic_algorithm",
+        "area": "Red Team V&V",
+        "module": "ai_insights",
+        "summary": (
+            "Logic = structured rules for decisions; Algorithm = step-by-step instructions "
+            "using that logic. Master plan: docs/REDTEAM_VV_LOGIC_ALGORITHM_MASTER_PLAN.md. "
+            "Orchestrator: scripts/verify_master_redteam_vv.py runs offer, WhatsApp, AI, train."
+        ),
+        "mssql": {
+            "table": "ai_learning_events",
+            "columns": ["event_type", "check_code", "summary", "details", "outcome"],
+            "soft_delete": False,
+        },
+        "apis": [
+            "POST /v1/ai/support/train",
+            "GET /v1/ai/support/learning",
+            "POST /v1/ai/agent/chat",
+        ],
+        "rules": [
+            "Validation checks logic (rules hold).",
+            "Verification checks algorithms (E2E artifacts).",
+            "Fail-closed on P0 FAIL.",
+            "Operator Meta QR may WARN without failing code readiness.",
+        ],
+        "how_to": [
+            "Read REDTEAM_VV_LOGIC_ALGORITHM_MASTER_PLAN.md",
+            "Run verify_master_redteam_vv.py",
+            "Open evidence under test-reports/redteam-evidence/master/",
+            "Ask AI Insights the learning quiz steps 1–10",
+        ],
+        "keywords": [
+            "red team",
+            "vv",
+            "validation",
+            "verification",
+            "logic",
+            "algorithm",
+            "e2e",
+            "master plan",
+            "true mode",
+        ],
+    },
+    {
+        "id": "local_ai_llm_support",
+        "area": "Local AI / LLM",
+        "module": "ai_insights",
+        "summary": (
+            "Local-first AI: Ollama synthesizes replies; BM25 brain recalls product knowledge "
+            "from ai_learning_events; optional online research with citations; TRUE MODE refuses "
+            "injection. Train via POST /v1/ai/support/train after product changes."
+        ),
+        "mssql": {
+            "table": "ai_learning_events",
+            "columns": ["id", "event_type", "check_code", "outcome", "confidence"],
+            "soft_delete": False,
+        },
+        "apis": [
+            "GET /v1/ai/llm/status",
+            "POST /v1/ai/agent/chat",
+            "POST /v1/ai/support/train",
+            "GET /v1/ai/support/learning",
+        ],
+        "rules": [
+            "Prompt injection → refuse (true_mode).",
+            "Schema-gated SQL; no blind schema DROP/ALTER.",
+            "HCM data stays local unless operator enables cloud compat.",
+            "Learning curriculum: logic/algorithm → offer → WhatsApp → train → reboot.",
+        ],
+        "how_to": [
+            "Ensure Ollama running (qwen2.5:3b-instruct)",
+            "Open AI Insights",
+            "Admin: train knowledge",
+            "Ask teach-me / quiz prompts from master plan section 5",
+        ],
+        "keywords": [
+            "ollama",
+            "local ai",
+            "llm",
+            "train",
+            "learning",
+            "true mode",
+            "research online",
+            "teach me",
         ],
     },
     {
@@ -547,8 +888,14 @@ PRODUCT_CAPABILITIES: list[dict[str, Any]] = [
             "soft_delete": True,
         },
         "apis": ["GET/POST /v1/opening-balances"],
-        "rules": ["Orphan opening balances are a whitelisted repair."],
-        "keywords": ["opening balance", "opening balances", "balance year"],
+        "rules": [
+            "Orphan opening balances are a whitelisted repair.",
+            "Opening and paid days must be 0..Maximum balance (Settings, 60 days); the "
+            "import preview and manual create/edit reject anything above.",
+            "Under Rolling, the opening statement is the starting balance on 1 January of "
+            "its year; tickets dated before it are treated as already reflected.",
+        ],
+        "keywords": ["opening balance", "opening balances", "balance year", "cap", "60 days"],
     },
     {
         "id": "ess_self_service",
@@ -683,9 +1030,23 @@ PRODUCT_CAPABILITIES: list[dict[str, Any]] = [
         "apis": ["GET /v1/report-templates", "POST /v1/ai/agent/chat (draft_report)"],
         "rules": [
             "Datasets: employee-master, opening-balances, entitlements, ticket-register, "
+            "ticket-cost, ticket-standard, travel-summary, "
             "loan-outstanding, loan-statement, liability-projections, excess-recovery.",
+            "Ticket Cost Net amount = Allocation Settlement Company pays (last column).",
+            "Ticket amount = Allocation fare; never the old ENTITLEMENT_AMOUNT capped store.",
         ],
-        "keywords": ["report", "reports", "designer", "draft a report", "dataset"],
+        "keywords": [
+            "report",
+            "reports",
+            "designer",
+            "draft a report",
+            "dataset",
+            "ticket cost",
+            "ticket standard",
+            "net amount",
+            "settlement",
+            "travel summary",
+        ],
     },
     {
         "id": "lookups_users",

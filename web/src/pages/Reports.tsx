@@ -23,17 +23,12 @@ import { cn } from "@/lib/utils";
 import { api } from "@/lib/api";
 
 const REPORTS = [
-  { name: "airfare-payable", label: "Airfare Payable", icon: Scale, blurb: "Opening / earned / paid / payable as-of date" },
-  { name: "airfare-payable-summary", label: "Payable Summary", icon: BarChart3, blurb: "Entitlement vs payable by employee" },
-  { name: "airfare-payable-exceptions", label: "Payable Exceptions", icon: FileText, blurb: "Non-OK verification notes" },
+  { name: "airfare-amount-balance", label: "Airfare Amount Balance", icon: Wallet, blurb: "Opening / accrued / balance days and available funds as-of" },
   { name: "employee-master", label: "Employee Master", icon: Users, blurb: "All profiles with rates and status" },
-  { name: "opening-balances", label: "Opening Balances", icon: Scale, blurb: "Carried-forward days and amounts" },
-  { name: "entitlements", label: "Entitlements", icon: BarChart3, blurb: "Live entitlement per employee" },
   { name: "ticket-register", label: "Ticket Register", icon: Plane, blurb: "Every ticket with settlement detail" },
   { name: "loan-outstanding", label: "Loan Outstanding", icon: Wallet, blurb: "Balances by employee and loan" },
   { name: "loan-statement", label: "Loan Statement", icon: ListOrdered, blurb: "Installments and payments" },
   { name: "liability-projections", label: "Liability Projections", icon: LineChart, blurb: "Future recovery schedule" },
-  { name: "excess-recovery", label: "Excess Recovery", icon: FileText, blurb: "Tickets where cost exceeded entitlement" },
 ] as const;
 
 type ReportName = (typeof REPORTS)[number]["name"];

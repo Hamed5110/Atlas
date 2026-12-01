@@ -272,7 +272,12 @@ class AllocationEngineScreen(QWidget):
         self.lbl_entitlement.setText(
             str(result.get("final_entitlement_amount") or result.get("airfare_entitlement_amount") or "—")
         )
-        excess = result.get("excess_cost") or "0"
+        option = str(result.get("excess_option") or self.excess_option.currentText() or "").upper()
+        # SELF_PAID_FULL: settlement excess is 0 (employee pays fare; pot kept).
+        if option in {"SELF_PAID_FULL", "EMPLOYEE_FULL"}:
+            excess = "0"
+        else:
+            excess = result.get("excess_cost") or "0"
         self.lbl_excess.setText(str(excess))
         emi = result.get("emi") or result.get("monthly_installment")
         tenure = result.get("tenure_months") or self.tenure.value()

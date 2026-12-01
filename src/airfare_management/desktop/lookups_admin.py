@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 LOOKUP_TYPES = [
     "departments",
+    "emp_departments",
     "pay_groups",
     "designations",
     "sub_sections",

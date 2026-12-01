@@ -17,16 +17,33 @@ Copy-Item .env.example .env
 .\start-api.ps1
 ```
 
-The runtime database is Microsoft SQL Server. `start-api.ps1` applies Alembic migrations
-before starting the API; SQLite is used only by isolated in-memory tests. Local SQL
-connections use ODBC Driver 18 with encryption and `TrustServerCertificate=yes`. If the
-driver is missing, install it with:
+The runtime database is **one** Microsoft SQL Server catalog only:
+`HCM_Airfare_Management` via `mssql+pyodbc://…`. Do not introduce a second SQLite or
+MSSQL database for app/true-mode runs. `start-service.ps1` / Alembic target that catalog.
+Local SQL connections use ODBC Driver 18 with encryption and `TrustServerCertificate=yes`.
+Production should keep Encrypt=yes and drop trust-of-self-signed certs when a proper SQL TLS cert is available.
+If the driver is missing, install it with:
 
 ```powershell
 winget install --id Microsoft.ODBCDriver.18forSQLServer --exact
 ```
 
+**System-level deps:** Python 3.11+, ODBC Driver 18 for SQL Server, Node.js 20+ (UI build /
+Playwright), Chromium for Playwright.
+
+**ONE test entrypoint:**
+
+```powershell
+C:\HCM Airfare\tests\run_all.bat
+```
+
+Reports land in `tests\reports\` (update in place — never create `*_v2` report files).
+Python deps: `requirements.txt` (or `pip install -e ".[dev,test]"`). Frontend package:
+`web\package.json` (Vite shell) and UI source build from `C:\Airfare_Allowance\atlas-next`
+→ `src\airfare_management\interface\web_dist_next`.
+
 Health: `http://127.0.0.1:3389/health`  
+Readiness: `GET /ready` (DB only — desktop-friendly) vs `GET /health/ready` (DB + Redis + Celery; 503 if Celery workers are down)  
 OpenAPI (non-production): `http://127.0.0.1:3389/docs`
 
 Open the web application in a browser:

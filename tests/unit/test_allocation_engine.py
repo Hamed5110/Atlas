@@ -19,6 +19,7 @@ from airfare_management.domain.services import (
     resolve_airfare_rate_hierarchy,
     resolve_entitlement_cap,
     settle_excess_ticket,
+    ticket_drawn_amount,
 )
 
 POLICY_150 = Decimal("150")
@@ -181,14 +182,42 @@ class TestExcessSettlement:
         assert result.excess_cost == Decimal("0")
         assert result.company_payout == Decimal("100")
         assert result.employee_payable == Decimal("0")
+        assert ticket_drawn_amount(
+            Decimal("100"), Decimal("150"), ExcessSettlementOption.COMPANY_PAID
+        ) == Decimal("0")
+
+    def test_company_paid_above_pot_no_draw_excess_zero(self) -> None:
+        """Fully company paid: Excess 0, pot not deducted, company pays full fare."""
+        result = settle_excess_ticket(
+            Decimal("100"), Decimal("67.710"), ExcessSettlementOption.COMPANY_PAID
+        )
+        assert result.excess_cost == Decimal("0")
+        assert result.company_payout == Decimal("100")
+        assert result.employee_payable == Decimal("0")
+        assert ticket_drawn_amount(
+            Decimal("100"), Decimal("67.710"), ExcessSettlementOption.COMPANY_PAID
+        ) == Decimal("0")
 
     def test_self_paid_excess(self) -> None:
         result = settle_excess_ticket(
             Decimal("200"), Decimal("150"), ExcessSettlementOption.SELF_PAID
         )
-        assert result.excess_cost == Decimal("50")
-        assert result.company_payout == Decimal("150")
+        assert result.excess_cost == Decimal("0")
+        assert result.company_payout == Decimal("0")
         assert result.employee_payable == Decimal("50")
+        assert ticket_drawn_amount(
+            Decimal("200"), Decimal("150"), ExcessSettlementOption.SELF_PAID
+        ) == Decimal("150")
+
+    def test_self_paid_ticket_150_balance_67_710(self) -> None:
+        """Ticket 150 / balance 67.710 → emp 82.290, company 0, excess 0."""
+        fare = Decimal("150.000")
+        pot = Decimal("67.710")
+        result = settle_excess_ticket(fare, pot, ExcessSettlementOption.SELF_PAID)
+        assert result.excess_cost == Decimal("0")
+        assert result.company_payout == Decimal("0")
+        assert result.employee_payable == Decimal("82.290")
+        assert ticket_drawn_amount(fare, pot, ExcessSettlementOption.SELF_PAID) == pot
 
     def test_loan_excess_requires_tenure(self) -> None:
         with pytest.raises(ValidationError, match="tenure"):
@@ -196,15 +225,19 @@ class TestExcessSettlement:
                 Decimal("200"), Decimal("150"), ExcessSettlementOption.LOAN
             )
 
-    def test_entitlement_amount_caps_company_payout(self) -> None:
+    def test_entitlement_amount_company_tops_up_shortfall(self) -> None:
+        """Pot first; company_payout = top-up only; employee pays 0; Excess 0."""
         result = settle_excess_ticket(
-            Decimal("300"), Decimal("48.54"), ExcessSettlementOption.ENTITLEMENT_AMOUNT
+            Decimal("150"), Decimal("67.710"), ExcessSettlementOption.ENTITLEMENT_AMOUNT
         )
-        assert result.excess_cost == Decimal("251.46")
-        assert result.company_payout == Decimal("48.54")
+        assert result.excess_cost == Decimal("0")
+        assert result.company_payout == Decimal("82.290")
         assert result.employee_payable == Decimal("0")
         assert result.option is ExcessSettlementOption.ENTITLEMENT_AMOUNT
         assert result.loan_principal is None
+        assert ticket_drawn_amount(
+            Decimal("150"), Decimal("67.710"), ExcessSettlementOption.ENTITLEMENT_AMOUNT
+        ) == Decimal("67.710")
 
     def test_entitlement_amount_blocked_when_zero_balance(self) -> None:
         with pytest.raises(ValidationError, match="positive entitlement"):
@@ -216,18 +249,75 @@ class TestExcessSettlement:
         result = settle_excess_ticket(
             Decimal("200"), Decimal("150"), ExcessSettlementOption.LOAN, tenure_months=12
         )
-        assert result.excess_cost == Decimal("50")
+        assert result.excess_cost == Decimal("50")  # Loan KPI = fare − pot
+        assert result.company_payout == Decimal("0")
+        assert result.employee_payable == Decimal("0")  # no cash
         assert result.loan_principal == Decimal("50")
         assert result.emi == Decimal("4.17")
         assert result.loan_status == "Active"
+        assert result.option is ExcessSettlementOption.CONVERT_TO_LOAN
 
-    def test_company_paid_plus_employee_equals_ticket_when_excess(self) -> None:
+    def test_make_loan_ticket_150_balance_67_710(self) -> None:
+        """Ticket 150 / pot 67.710 → company 0, emp 0, Loan 82.290, drawn 67.710."""
+        fare = Decimal("150.000")
+        pot = Decimal("67.710")
+        result = settle_excess_ticket(
+            fare, pot, ExcessSettlementOption.CONVERT_TO_LOAN, tenure_months=6
+        )
+        assert result.excess_cost == Decimal("82.290")  # Settlement Loan
+        assert result.company_payout == Decimal("0")
+        assert result.employee_payable == Decimal("0")
+        assert result.loan_principal == Decimal("82.290")
+        assert result.option is ExcessSettlementOption.CONVERT_TO_LOAN
+        assert ticket_drawn_amount(fare, pot, ExcessSettlementOption.CONVERT_TO_LOAN) == pot
+
+    def test_make_loan_within_balance_no_principal(self) -> None:
+        """Fare ≤ pot: company 0, employee 0, excess 0, loan None, draw = fare."""
+        fare = Decimal("50.000")
+        pot = Decimal("67.710")
+        result = settle_excess_ticket(
+            fare, pot, ExcessSettlementOption.CONVERT_TO_LOAN, tenure_months=6
+        )
+        assert result.excess_cost == Decimal("0")
+        assert result.company_payout == Decimal("0")
+        assert result.employee_payable == Decimal("0")
+        assert result.loan_principal is None
+        assert ticket_drawn_amount(fare, pot, ExcessSettlementOption.CONVERT_TO_LOAN) == fare
+
+    def test_self_paid_drawn_plus_employee_equals_ticket(self) -> None:
         ticket = Decimal("500")
         entitlement = Decimal("350")
         result = settle_excess_ticket(
             ticket, entitlement, ExcessSettlementOption.SELF_PAID
         )
-        assert result.company_payout + result.employee_payable == ticket
+        drawn = ticket_drawn_amount(ticket, entitlement, ExcessSettlementOption.SELF_PAID)
+        assert result.company_payout == Decimal("0")
+        assert drawn + result.employee_payable == ticket
+
+    def test_full_self_paid_employee_pays_whole_ticket_within_entitlement(self) -> None:
+        result = settle_excess_ticket(
+            Decimal("100"), Decimal("150"), ExcessSettlementOption.SELF_PAID_FULL
+        )
+        assert result.option is ExcessSettlementOption.SELF_PAID_FULL
+        assert result.company_payout == Decimal("0")
+        assert result.employee_payable == Decimal("100")
+        assert result.excess_cost == Decimal("0")
+        assert ticket_drawn_amount(
+            Decimal("100"), Decimal("150"), ExcessSettlementOption.SELF_PAID_FULL
+        ) == Decimal("0")
+        assert ticket_drawn_amount(Decimal("100"), Decimal("150")) == Decimal("100")
+
+    def test_full_self_paid_above_pot_excess_is_zero(self) -> None:
+        """Employee pays full fare — no recoverable excess, pot untouched."""
+        result = settle_excess_ticket(
+            Decimal("150"), Decimal("67.710"), ExcessSettlementOption.SELF_PAID_FULL
+        )
+        assert result.excess_cost == Decimal("0")
+        assert result.company_payout == Decimal("0")
+        assert result.employee_payable == Decimal("150")
+        assert ticket_drawn_amount(
+            Decimal("150"), Decimal("67.710"), ExcessSettlementOption.SELF_PAID_FULL
+        ) == Decimal("0")
 
 
 class TestModernContinuousJoiningDate:
@@ -311,4 +401,42 @@ class TestModernContinuousJoiningDate:
         assert result.last_ticket_date == date(2026, 1, 1)
         assert result.accrual_start == date(2026, 1, 2)
         assert result.scenario is AllocationScenario.PREVIOUS_TICKET
+        # Ledger: opening 75 + Jan 1 accrual 0.21 + post-ticket 51.25 − drawn 75.21
         assert result.final_entitlement_amount == Decimal("51.25")
+
+    def test_monthly_accrual_counts_completed_months_across_previous_ticket(self) -> None:
+        """A ticket mid-month must not drop the partial months either side of it."""
+        policy = AllocationPolicy(cycle_reset_basis="calendar", accrual_frequency="monthly")
+        result = calculate_allocation_entitlement(
+            as_of_date=date(2026, 3, 30),
+            date_of_joining=date(2020, 1, 1),
+            last_ticket_date=date(2026, 2, 15),
+            opening_balance_days=Decimal("0"),
+            opening_balance_amount=Decimal("0"),
+            airfare_rate=POLICY_150,
+            rate_source=RateSource.GLOBAL,
+            max_entitlement_cap_rate=None,
+            current_year_spending=Decimal("0"),
+            ytd_spending=Decimal("6.25"),
+            policy=policy,
+        )
+        # 90 working days = 3 completed months x 2.5 days x 2.50 BHD = 18.75 earned;
+        # the 15 Feb ticket drew 6.25 (1 month). Per-window flooring gave only 2 months.
+        assert result.final_entitlement_amount == Decimal("12.50")
+
+    def test_balance_never_shows_more_than_the_maximum_days(self) -> None:
+        """60 opening days + half a year earned is still a 60-day balance."""
+        result = calculate_allocation_entitlement(
+            as_of_date=date(2026, 6, 30),
+            date_of_joining=date(2015, 9, 25),
+            last_ticket_date=None,
+            opening_balance_days=Decimal("60"),
+            opening_balance_amount=Decimal("0"),
+            airfare_rate=POLICY_150,
+            rate_source=RateSource.GLOBAL,
+            max_entitlement_cap_rate=Decimal("300"),
+            policy=AllocationPolicy(cycle_reset_basis="calendar", max_balance_days=60),
+        )
+        assert result.total_entitlement_days == Decimal("60")
+        assert result.calculated_entitlement_amount == Decimal("150.00")
+        assert result.final_entitlement_amount == Decimal("150.00")

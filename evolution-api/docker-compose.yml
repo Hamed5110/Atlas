@@ -1,0 +1,48 @@
+services:
+  evolution-api:
+    container_name: atlas_evolution_api
+    image: atendai/evolution-api:v2.1.1
+    restart: unless-stopped
+    ports:
+      - "${EVOLUTION_HOST_PORT:-8080}:8080"
+    env_file:
+      - .env
+    volumes:
+      - evolution_instances:/evolution/instances
+    depends_on:
+      - evolution-postgres
+      - evolution-redis
+    networks:
+      - evolution-net
+
+  evolution-postgres:
+    container_name: atlas_evolution_postgres
+    image: postgres:15
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: evolution
+      POSTGRES_USER: evolution
+      POSTGRES_PASSWORD: evolution_local_pass
+    volumes:
+      - evolution_postgres:/var/lib/postgresql/data
+    networks:
+      - evolution-net
+
+  evolution-redis:
+    container_name: atlas_evolution_redis
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+      - evolution_redis:/data
+    networks:
+      - evolution-net
+
+volumes:
+  evolution_instances:
+  evolution_postgres:
+  evolution_redis:
+
+networks:
+  evolution-net:
+    driver: bridge

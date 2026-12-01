@@ -57,7 +57,7 @@ def test_command_query_and_event_dispatch() -> None:
     command = CreateEmployee(
         code="APP-01",
         full_name="Application Employee",
-        company_id=uuid4(),
+        company_id="0001",
         join_date=date(2026, 1, 1),
     )
     employee = EmployeeCommandHandler(lambda: uow, events).handle(command)

@@ -11,7 +11,10 @@ from airfare_management.ai_agent.product_knowledge import (
 
 
 def test_knowledge_version_v8():
-    assert KNOWLEDGE_VERSION.endswith("v8")
+    """The v8 catalog features below must survive later knowledge versions."""
+    prefix, _, number = KNOWLEDGE_VERSION.rpartition("-v")
+    assert prefix == "atlas-hcm-local-brain"
+    assert int(number) >= 8
 
 
 def test_module_catalog_covers_core_and_advanced():

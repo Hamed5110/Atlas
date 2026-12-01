@@ -18,16 +18,14 @@ from PySide6.QtWidgets import (
 )
 
 REPORTS: list[tuple[str, str]] = [
-    ("airfare-payable", "Airfare Payable"),
-    ("airfare-payable-summary", "Airfare Payable Summary"),
-    ("airfare-payable-exceptions", "Airfare Payable Exceptions"),
-    ("entitlement-balance-summary", "Entitlement Balance Summary"),
-    ("booking-register", "Booking Register"),
-    ("loan-recovery-ledger", "Loan Recovery Ledger"),
+    ("airfare-payable-summary", "Airfare Allocation"),
+    ("airfare-payable", "Airfare Allocation Detail"),
+    ("airfare-payable-exceptions", "Airfare Allocation Exceptions"),
+    ("airfare-amount-balance", "Airfare Amount Balance"),
     ("liability-projections", "Liability Projections"),
     ("employee-master", "Employee Master"),
-    ("opening-balances", "Opening Balances"),
-    ("ticket-register", "Ticket Register"),
+    ("ticket-register", "Travel Summary"),
+    ("travel-summary", "New Ticket (Pending)"),
     ("loan-outstanding", "Loan Outstanding"),
     ("excess-recovery", "Excess Recovery"),
 ]

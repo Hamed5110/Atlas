@@ -127,6 +127,23 @@ class LoanRepository(RowRepository):
             ).all()
         )
 
+    def schedules(self, loan_ids: Sequence[str]) -> dict[str, tuple[LoanInstallmentRow, ...]]:
+        """Persisted installments for many loans in one query, keyed by loan id."""
+        grouped: dict[str, list[LoanInstallmentRow]] = {}
+        ids = list(loan_ids)
+        for start in range(0, len(ids), 500):
+            chunk = ids[start : start + 500]
+            for row in self._session.scalars(
+                select(LoanInstallmentRow)
+                .where(
+                    LoanInstallmentRow.loan_id.in_(chunk),
+                    LoanInstallmentRow.deleted_at.is_(None),
+                )
+                .order_by(LoanInstallmentRow.loan_id, LoanInstallmentRow.number)
+            ):
+                grouped.setdefault(row.loan_id, []).append(row)
+        return {loan_id: tuple(rows) for loan_id, rows in grouped.items()}
+
 
 class SqlAlchemyUnitOfWork(UnitOfWork):
     """Use-case transaction boundary exposing operational repositories."""

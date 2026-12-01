@@ -85,7 +85,11 @@ def test_mssql_backup_rejected_on_sqlite(tmp_path: Path) -> None:
 
 
 def test_resolve_login_from_database_url() -> None:
-    from airfare_management.infrastructure.backup import parse_mssql_url, resolve_mssql_login
+    from airfare_management.infrastructure.backup import (
+        _rewrite_database_in_url,
+        parse_mssql_url,
+        resolve_mssql_login,
+    )
 
     url = (
         "mssql+pyodbc://sa:Secret%40Pass@sqlhost/HCM_Airfare_Management"
@@ -103,6 +107,29 @@ def test_resolve_login_from_database_url() -> None:
     assert password == "Secret@Pass"
     assert host == "sqlhost"
     assert database == "HCM_Airfare_Management"
+    master = _rewrite_database_in_url(url, "master")
+    assert "/master?" in master or master.endswith("/master")
+    assert "HCM_Airfare_Management" not in master.split("?")[0]
+
+
+def test_normalize_backup_root_and_import(tmp_path: Path) -> None:
+    from airfare_management.infrastructure.backup import (
+        import_uploaded_backup,
+        normalize_backup_root,
+    )
+
+    root = normalize_backup_root(str(tmp_path / "custom-backups"))
+    assert root.is_dir()
+    created = import_uploaded_backup(root, "demo.json", b'{"format":"hcm-airfare-logical-v1","tables":{}}')
+    assert created.kind == "logical"
+    assert (root / created.file_name).is_file()
+    bad = None
+    try:
+        import_uploaded_backup(root, "nope.txt", b"x")
+    except Exception as error:  # noqa: BLE001
+        bad = error
+    assert bad is not None
+    assert getattr(bad, "code", "") == "invalid_backup"
 
 
 def test_sqlcmd_uses_env_password_not_argv(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -138,3 +165,48 @@ def test_restore_loads_companies_before_employees() -> None:
 
     source = inspect.getsource(restore_logical_backup)
     assert source.index("CompanyRow") < source.index("EmployeeRow")
+
+
+def test_backup_keeps_ess_details_and_deleted_history(tmp_path: Path) -> None:
+    client, headers = _client(tmp_path)
+    employee = client.post(
+        "/v1/employees",
+        headers=headers,
+        json={"code": "BK-ESS", "full_name": "Backup Leave", "company_id": DEFAULT_COMPANY_ID,
+              "join_date": "2024-01-01"},
+    ).json()
+    base = {"employee_id": employee["id"], "request_type": "ticket", "origin_code": "BAH",
+            "destination_code": "KHI", "trip_type": "ROUND_TRIP", "notify_whatsapp": False}
+    kept = client.post("/v1/ess/requests", headers=headers, json={
+        **base, "travel_date": "2026-07-01", "return_date": "2026-07-20",
+        "leave_start_date": "2026-07-01", "leave_end_date": "2026-07-20", "notes": "Family trip",
+    }).json()
+    gone = client.post("/v1/ess/requests", headers=headers, json={
+        **base, "travel_date": "2026-09-01", "return_date": "2026-09-05",
+        "leave_start_date": "2026-09-01", "leave_end_date": "2026-09-05",
+    }).json()
+    deleted = client.delete(
+        f"/v1/ess/requests/{gone['id']}?notify_whatsapp=false",
+        headers={**headers, "If-Match": str(gone["version"])},
+    )
+    assert deleted.status_code == 204, deleted.text
+
+    backup = client.post("/v1/admin/backups", headers=headers, json={"kind": "logical"}).json()
+    payload = (tmp_path / "backups" / backup["file_name"]).read_text(encoding="utf-8")
+    assert '"deleted_at"' in payload and "Deleted by" in payload
+    client.post("/v1/admin/erase-data", headers=headers, json={"confirm": "ERASE_ALL_DATA"})
+    restored = client.post(
+        "/v1/admin/backups/restore",
+        headers=headers,
+        json={"file_name": backup["file_name"], "confirm": "RESTORE_CONFIRM"},
+    )
+    assert restored.status_code == 200, restored.text
+
+    rows = client.get("/v1/ess/requests", headers=headers).json()
+    assert [r["id"] for r in rows] == [kept["id"]]
+    row = rows[0]
+    assert (row["leave_start_date"], row["leave_end_date"]) == ("2026-07-01", "2026-07-20")
+    assert row["return_date"] == "2026-07-20" and row["trip_type"] == "ROUND_TRIP"
+    assert row["leave_days"] == 20
+    assert row["created_at"][:10] == kept["created_at"][:10]
+

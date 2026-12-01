@@ -2,7 +2,8 @@ import { test, expect } from "@playwright/test";
 
 test("primary actions use consistent button classes", async ({ page }) => {
   await page.goto("/");
-  const buttons = page.locator("button.primary, button.btn-primary, .button-primary");
+  // atlas-next primary action on the login page (gradient variant).
+  const buttons = page.getByTestId("btn-sign-in");
   await expect(buttons.first()).toBeVisible();
 });
 

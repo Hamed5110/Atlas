@@ -68,7 +68,7 @@ def test_recalculate_loan_schedule_use_case() -> None:
     sessions = create_session_factory(settings)
     Base.metadata.create_all(sessions.bind_engine)
     now = datetime.now(UTC)
-    company_id = "11111111-1111-1111-1111-111111111111"
+    company_id = "0001"
     with sessions.begin() as session:
         if session.get(CompanyRow, company_id) is None:
             session.add(
@@ -82,7 +82,7 @@ def test_recalculate_loan_schedule_use_case() -> None:
             session.flush()
         employee = EmployeeRow(
             id=uuid4(),
-            company_id="11111111-1111-1111-1111-111111111111",
+            company_id="0001",
             code="SP001",
             full_name="Schedule Test",
             join_date=date(2024, 1, 1),
@@ -117,7 +117,7 @@ def test_post_loan_payment_reduces_outstanding() -> None:
     sessions = create_session_factory(settings)
     Base.metadata.create_all(sessions.bind_engine)
     now = datetime.now(UTC)
-    company_id = "11111111-1111-1111-1111-111111111111"
+    company_id = "0001"
     with sessions.begin() as session:
         if session.get(CompanyRow, company_id) is None:
             session.add(
@@ -131,7 +131,7 @@ def test_post_loan_payment_reduces_outstanding() -> None:
             session.flush()
         employee = EmployeeRow(
             id=uuid4(),
-            company_id="11111111-1111-1111-1111-111111111111",
+            company_id="0001",
             code="SP002",
             full_name="Payment Test",
             join_date=date(2024, 1, 1),
@@ -171,7 +171,7 @@ def test_soft_delete_employee_cascade_marks_related_rows() -> None:
     sessions = create_session_factory(settings)
     Base.metadata.create_all(sessions.bind_engine)
     now = datetime.now(UTC)
-    company_id = "11111111-1111-1111-1111-111111111111"
+    company_id = "0001"
     with sessions.begin() as session:
         if session.get(CompanyRow, company_id) is None:
             session.add(
@@ -185,7 +185,7 @@ def test_soft_delete_employee_cascade_marks_related_rows() -> None:
             session.flush()
         employee = EmployeeRow(
             id=uuid4(),
-            company_id="11111111-1111-1111-1111-111111111111",
+            company_id="0001",
             code="SP003",
             full_name="Cascade Test",
             join_date=date(2024, 1, 1),

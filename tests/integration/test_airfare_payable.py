@@ -1,4 +1,4 @@
-"""Integration tests for Airfare Payable Statement (R01 / 3355 parity)."""
+"""Integration tests for Airfare Allocation statement (Allocation as-of parity)."""
 
 from __future__ import annotations
 
@@ -54,8 +54,26 @@ def test_airfare_payable_detail_and_filters(
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["report"] == "airfare-payable"
-    assert "Payable Amount" in body["columns"]
-    assert "Airfare Entitlement Amount" in body["columns"]
+    for col in (
+        "Emp. Department",
+        "Sub Section",
+        "Nationality",
+        "Opening Days",
+        "Opening Amount",
+        "Accrued Days",
+        "Accrued Amount",
+        "Already Paid Days",
+        "Already Paid Amount",
+        "Balance Days",
+        "Closing Balance",
+        "Entitlement",
+        "Per Day Rate",
+        "Max Payout",
+        "As Of",
+    ):
+        assert col in body["columns"], col
+    assert "Lapsed / Adjusted" not in body["columns"]
+    assert "Closing Payable" not in body["columns"]
     assert body["count"] == len(body["rows"])
     assert body.get("filters", {}).get("year") == year
 
@@ -64,13 +82,41 @@ def test_airfare_payable_detail_and_filters(
         headers=admin_headers,
     )
     assert summary.status_code == 200, summary.text
-    assert "Entitlement" in summary.json()["columns"]
+    summary_cols = summary.json()["columns"]
+    assert "Entitlement" in summary_cols
+    assert "Emp. Department" in summary_cols
+    assert "Opening Days" in summary_cols
+    assert "Opening Amount" in summary_cols
+    assert "Closing Balance" in summary_cols
+    assert "Lapsed / Adjusted" not in summary_cols
+    assert "Per Day Rate" not in summary_cols
 
     exceptions = client.get(
         f"/v1/reports/detail/airfare-payable-exceptions?year={year}&as_of_date={as_of}",
         headers=admin_headers,
     )
     assert exceptions.status_code == 200, exceptions.text
+    assert exceptions.json()["columns"] == summary_cols
+
+    amount_balance = client.get(
+        f"/v1/reports/detail/airfare-amount-balance?year={year}&as_of_date={as_of}",
+        headers=admin_headers,
+    )
+    assert amount_balance.status_code == 200, amount_balance.text
+    ab_cols = amount_balance.json()["columns"]
+    assert ab_cols == [
+        "Employee Code",
+        "Employee Name",
+        "Emp. Department",
+        "Sub Section",
+        "Nationality",
+        "Join Date",
+        "Opening Days",
+        "As Of",
+        "Accrued Days",
+        "Balance Days",
+        "Total Available Funds",
+    ]
 
     kpi = client.get(
         f"/v1/reports/data/airfare-payable?year={year}&as_of_date={as_of}",

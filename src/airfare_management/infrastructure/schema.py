@@ -16,6 +16,7 @@ from sqlalchemy import (
     Numeric,
     String,
     Text,
+    Unicode,
     Uuid,
     event,
     func,
@@ -51,10 +52,13 @@ class CompanyRow(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     code: Mapped[str] = mapped_column(String(30), unique=True, nullable=False)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
-    arabic_name: Mapped[str | None] = mapped_column(String(200))
+    arabic_name: Mapped[str | None] = mapped_column(Unicode(200))
     currency: Mapped[str] = mapped_column(String(3), default="BHD", nullable=False)
     cr_no: Mapped[str | None] = mapped_column(String(60))
     address: Mapped[str | None] = mapped_column(String(500))
+    po_box: Mapped[str | None] = mapped_column(String(120))
+    phone: Mapped[str | None] = mapped_column(String(60))
+    email: Mapped[str | None] = mapped_column(String(120))
     logo_data: Mapped[bytes | None] = mapped_column(LargeBinary)
     logo_content_type: Mapped[str | None] = mapped_column(String(50))
     active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
@@ -89,6 +93,7 @@ class UserRow(Base):
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     failed_login_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    must_change_password: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     employee_id: Mapped[UUID | None] = mapped_column(
         Uuid,
         ForeignKey("employees.id", ondelete="NO ACTION", onupdate="CASCADE"),
@@ -164,6 +169,8 @@ class TicketRow(Base):
     )
     last_ticket_date: Mapped[date | None] = mapped_column(Date)
     as_of_date: Mapped[date | None] = mapped_column(Date)
+    leave_start_date: Mapped[date | None] = mapped_column(Date)
+    leave_end_date: Mapped[date | None] = mapped_column(Date)
     tenure_months: Mapped[int | None] = mapped_column(Integer)
     status: Mapped[str] = mapped_column(String(20), default="draft", index=True)
     notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
@@ -188,6 +195,31 @@ class TicketRow(Base):
         return format_display_code("T", self.ticket_number)
 
 
+class LeaveReturnRow(Base):
+    """Leave case closure: returned to work, or employee-cancelled (will not return / trip off)."""
+
+    __tablename__ = "leave_returns"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    ticket_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("tickets.id"), nullable=False, index=True
+    )
+    employee_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("employees.id"), nullable=False, index=True
+    )
+    actual_return_date: Mapped[date] = mapped_column(Date, nullable=False)
+    # returned = back at work; cancelled = employee cancelled leave / will not return as planned
+    outcome: Mapped[str] = mapped_column(String(20), default="returned", nullable=False)
+    note: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )
+    created_by: Mapped[str | None] = mapped_column(String(36))
+    updated_by: Mapped[str | None] = mapped_column(String(36))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
 class LoanRow(Base):
     """Employee recoverable loan."""
 
@@ -201,6 +233,9 @@ class LoanRow(Base):
     annual_rate: Mapped[Decimal] = mapped_column(Numeric(9, 6), nullable=False)
     installments: Mapped[int] = mapped_column(Integer, nullable=False)
     monthly_installment: Mapped[Decimal] = mapped_column(Numeric(19, 4), nullable=False)
+    # "emi": monthly_installment is fixed and the last instalment is the remainder;
+    # "tenure" (or NULL on older rows): the balance is spread over installments.
+    repayment_basis: Mapped[str | None] = mapped_column(String(12))
     outstanding: Mapped[Decimal] = mapped_column(Numeric(19, 4), nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="active", index=True)
     deferred_until: Mapped[date | None] = mapped_column(Date)
@@ -266,6 +301,87 @@ class LoanInstallmentRow(Base):
     interest: Mapped[Decimal] = mapped_column(Numeric(19, 4), nullable=False)
     payment: Mapped[Decimal] = mapped_column(Numeric(19, 4), nullable=False)
     closing_balance: Mapped[Decimal] = mapped_column(Numeric(19, 4), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )
+    created_by: Mapped[str | None] = mapped_column(String(36))
+    updated_by: Mapped[str | None] = mapped_column(String(36))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class CommissionVoucherRow(Base):
+    """Commission voucher header — one voucher groups many employee lines."""
+
+    __tablename__ = "commission_vouchers"
+    __table_args__ = (
+        Index("ix_commission_vouchers_company_month", "company_id", "period_month"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("companies.id", ondelete="NO ACTION", onupdate="CASCADE"),
+        nullable=False,
+    )
+    voucher_number: Mapped[int | None] = mapped_column(Integer, unique=True, index=True)
+    voucher_date: Mapped[date] = mapped_column(Date, nullable=False)
+    period_month: Mapped[str] = mapped_column(String(7), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(20), default="approved", nullable=False, index=True
+    )
+    note: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    paid_on: Mapped[date | None] = mapped_column(Date)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )
+    created_by: Mapped[str | None] = mapped_column(String(36))
+    updated_by: Mapped[str | None] = mapped_column(String(36))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+    @property
+    def voucher_code(self) -> str | None:
+        """Return the sequential voucher display code (CM-000001)."""
+        return format_display_code("CM", self.voucher_number)
+
+
+class CommissionLineRow(Base):
+    """Line-wise employee commission accrual for a period month."""
+
+    __tablename__ = "commission_lines"
+    __table_args__ = (
+        Index("ix_commission_lines_company_month", "company_id", "period_month"),
+        Index("ix_commission_lines_employee_month", "employee_id", "period_month"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("companies.id", ondelete="NO ACTION", onupdate="CASCADE"),
+        nullable=False,
+    )
+    voucher_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("commission_vouchers.id", ondelete="NO ACTION", onupdate="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    line_no: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    employee_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("employees.id"), nullable=False, index=True
+    )
+    period_month: Mapped[str] = mapped_column(String(7), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(19, 4), nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), default="BHD", nullable=False)
+    commission_type: Mapped[str] = mapped_column(
+        String(40), default="manual", nullable=False
+    )
+    note: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(20), default="approved", nullable=False, index=True
+    )
+    paid_on: Mapped[date | None] = mapped_column(Date)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, onupdate=utc_now
@@ -445,6 +561,11 @@ class EssRequestRow(Base):
     destination_code: Mapped[str] = mapped_column(String(3), nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="submitted", nullable=False, index=True)
     notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    trip_type: Mapped[str | None] = mapped_column(String(12))
+    return_date: Mapped[date | None] = mapped_column(Date)
+    leave_start_date: Mapped[date | None] = mapped_column(Date)
+    leave_end_date: Mapped[date | None] = mapped_column(Date)
+    ticket_id: Mapped[str | None] = mapped_column(String(36))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, onupdate=utc_now
@@ -532,7 +653,7 @@ class DocumentRow(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     document_number: Mapped[int | None] = mapped_column(Integer, unique=True)
     voucher_no: Mapped[str | None] = mapped_column(String(40), unique=True, index=True)
-    kind: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    kind: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
     # Nullable: Focus-style offer/contract vouchers may be issued before Employee Master.
     employee_id: Mapped[UUID | None] = mapped_column(
         Uuid, ForeignKey("employees.id"), nullable=True, index=True
@@ -576,6 +697,49 @@ class DocumentRow(Base):
     version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
 
 
+class HrFormDefinitionRow(Base):
+    """Runtime form schema for an HR document kind (soft-delete fields in JSON)."""
+
+    __tablename__ = "hr_form_definitions"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    kind: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    fields: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )
+    created_by: Mapped[str | None] = mapped_column(String(36))
+    updated_by: Mapped[str | None] = mapped_column(String(36))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class HrDocTemplateRow(Base):
+    """Admin WYSIWYG / Jinja body for lifecycle letters (overrides file seed)."""
+
+    __tablename__ = "hr_doc_templates"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    key: Mapped[str] = mapped_column(String(40), nullable=False, unique=True, index=True)
+    kind: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    label: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    body_html: Mapped[str] = mapped_column(Text, nullable=False)
+    required_params: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    optional_params: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    merge_tokens: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    request_signature: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )
+    created_by: Mapped[str | None] = mapped_column(String(36))
+    updated_by: Mapped[str | None] = mapped_column(String(36))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 def _assign_sequence(session: Session, model: type[object], attr: str) -> None:
     """Give pending rows the next integer display number in this flush."""
     pending = [obj for obj in session.new if isinstance(obj, model) and getattr(obj, attr) is None]
@@ -598,3 +762,4 @@ def assign_ticket_and_loan_numbers(
     _assign_sequence(session, TicketRow, "ticket_number")
     _assign_sequence(session, LoanRow, "loan_number")
     _assign_sequence(session, DocumentRow, "document_number")
+    _assign_sequence(session, CommissionVoucherRow, "voucher_number")

@@ -1,0 +1,7 @@
+"Suite","Case","Status","Expect","Result","Detail"
+"probe","GET /health/live","200","2xx","PASS","{""status"":""alive""}"
+"probe","GET /health","200","2xx","PASS","{""status"":""ok"",""version"":""1.0.0"",""port"":""3389""}"
+"probe","GET /health/ready","503","2xx","FAIL",""
+"probe","GET /ready","200","2xx","PASS","{""status"":""ready""}"
+"probe","GET /tools/merge-files","404","404","PASS",""
+"probe","POST /v1/admin/merge-dedupe","404","404","PASS",""

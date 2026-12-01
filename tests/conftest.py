@@ -13,9 +13,32 @@ from airfare_management.config import Settings
 from airfare_management.infrastructure.security import issue_access_token
 
 
+@pytest.fixture(autouse=True)
+def _offline_web_research(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests never reach the internet; a test that needs research results patches them itself."""
+    from airfare_management.ai_agent import web_research
+
+    monkeypatch.setattr(
+        web_research,
+        "research_online",
+        lambda query, **_: {"ok": False, "query": query, "summary": "", "citations": []},
+    )
+
+
+@pytest.fixture(autouse=True)
+def _allow_ephemeral_sqlite(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every pytest DB is an ephemeral :memory: SQLite — the one-DB policy's sanctioned exception.
+
+    Several integration modules build their own ``Settings``/``create_session_factory``
+    without the ``settings`` fixture, so the waiver must apply suite-wide, not per-fixture.
+    """
+    monkeypatch.setenv("AIRFARE_ALLOW_SQLITE_MEMORY", "1")
+
+
 @pytest.fixture
 def settings(monkeypatch: pytest.MonkeyPatch) -> Settings:
-    """Isolated in-memory test settings (ignore host .env MSSQL URL)."""
+    """Ephemeral in-memory fixtures only — not a second persistent database."""
+    monkeypatch.setenv("AIRFARE_ALLOW_SQLITE_MEMORY", "1")
     monkeypatch.setenv("AIRFARE_DATABASE_URL", "sqlite+pysqlite:///:memory:")
     monkeypatch.setenv("AIRFARE_ENVIRONMENT", "test")
     return Settings(
@@ -49,6 +72,20 @@ def auth_headers(client: TestClient) -> dict[str, str]:
 def admin_headers(settings: Settings) -> dict[str, str]:
     """Pre-issued admin token without exercising login."""
     token = issue_access_token(uuid4(), {"admin", "hr", "manager", "finance"}, settings)
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+def finance_headers(settings: Settings) -> dict[str, str]:
+    """Canonical FINANCE_MANAGER token — production role code, not lowercase alias."""
+    token = issue_access_token(uuid4(), {"FINANCE_MANAGER"}, settings)
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+def employee_headers(settings: Settings) -> dict[str, str]:
+    """Employee-only token — must be denied on staff desks."""
+    token = issue_access_token(uuid4(), {"EMPLOYEE"}, settings)
     return {"Authorization": f"Bearer {token}"}
 
 

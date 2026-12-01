@@ -58,6 +58,20 @@ def upgrade() -> None:
                 type_=sa.String(36),
                 existing_nullable=False,
             )
+    if dialect == "mssql" and fk_name not in existing_fks:
+        # 0002 builds users from today's model, which adds users.employee_id ON UPDATE CASCADE.
+        # Databases created before that never had the key, and SQL Server rejects the second
+        # cascade path companies -> employees -> users that the FK below would create.
+        for fk in inspector.get_foreign_keys("users"):
+            if fk.get("referred_table") == "employees" and fk.get("name"):
+                op.drop_constraint(fk["name"], "users", type_="foreignkey")
+        # 0001's reference employee points at a company row nothing ever created.
+        op.execute(
+            sa.text(
+                "DELETE FROM employees WHERE id = '22222222-2222-2222-2222-222222222222' "
+                "AND company_id NOT IN (SELECT id FROM companies)"
+            )
+        )
     if fk_name not in existing_fks:
         op.create_foreign_key(
             fk_name,

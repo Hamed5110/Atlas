@@ -25,12 +25,12 @@
   }
 
   /*
-    Top: modest margin (letterhead repeats via thead).
-    Bottom: ≥ stamp band so dual borders never cross footer text.
+    ATLAS A4 Focus Soft — bottom margin reserves the PyMuPDF stamp band (32mm).
+    Must stay in sync with application.documents._focus_footer_band_top.
   */
   @page {
     size: A4 portrait;
-    margin: 10mm 12mm 32mm 12mm;
+    margin: 12mm 14mm 32mm 14mm;
   }
 
   * { box-sizing: border-box; }
@@ -73,81 +73,88 @@
   }
 
   /*
-    Letterhead: 3-column grid — balance | centered logo | Document No.
-    Print research (bilingual A4): modest header (~top 15–20%), logo
-    often centered between identity zones; keep body clear.
+    Atlas letterhead chrome (sample-aligned):
+    logo + brand top-left | Document No. top-right.
+    Bilingual body keeps Focus Soft dual columns below.
   */
   .page-header {
     display: grid;
-    grid-template-columns: 1fr auto 1fr;
+    grid-template-columns: auto 1fr auto;
     direction: ltr;
     align-items: center;
     column-gap: 10pt;
-    padding: 3pt 2pt 8pt;
-    background: #f7f9fc;
-    border-bottom: 2.2pt solid var(--navy);
-    box-shadow: 0 2pt 0 0 var(--gold);
-  }
-  .lh-left {
-    grid-column: 1;
-    min-width: 0;
-    text-align: left;
+    padding: 2pt 0 10pt;
+    background: transparent;
+    border-bottom: 0.6pt solid #9ca3af;
+    box-shadow: none;
   }
   .lh-logo {
-    grid-column: 2;
-    justify-self: center;
-    text-align: center;
+    grid-column: 1;
+    justify-self: start;
+    text-align: left;
     min-width: 0;
+    width: 72px;
+    padding-right: 8pt;
   }
   .lh-logo img {
-    /* Modest bump for print letterhead lockups (icon + AR/EN wordmark). */
-    height: 56px;
+    height: auto;
     width: auto;
-    max-width: 200px;
-    max-height: 58px;
+    max-width: 68px;
+    max-height: 56px;
     object-fit: contain;
+    object-position: left center;
     display: block;
-    margin: 0 auto;
+    margin: 0;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
   .lh-logo .mono {
     display: inline-flex;
-    width: 34pt;
-    height: 34pt;
+    width: 48px;
+    height: 48px;
     align-items: center;
     justify-content: center;
-    background: var(--navy);
-    color: #f7efe0;
-    border: 1pt solid var(--gold);
+    background: #6b7280;
+    color: #f9fafb;
+    border: none;
+    border-radius: 4pt;
     font-family: "Segoe UI", Arial, sans-serif;
     font-weight: 700;
     font-size: 12pt;
     letter-spacing: 0.3pt;
-    margin: 0 auto 2pt;
-  }
-  .lh-logo .co-ar {
-    display: block;
-    font-size: 9.5pt;
-    font-weight: 700;
     margin: 0;
-    line-height: 1.2;
-    color: var(--navy);
-    direction: rtl;
-    text-align: center;
   }
-  .lh-logo .co-en {
-    display: block;
+  .lh-brand {
+    grid-column: 2;
+    min-width: 0;
+    text-align: left;
+  }
+  .lh-brand .brand-primary {
     font-family: "Segoe UI", Arial, sans-serif;
-    font-size: 7.5pt;
-    line-height: 1.15;
-    margin: 1pt 0 0;
-    color: var(--muted);
-    letter-spacing: 0.2pt;
-    text-align: center;
+    font-size: 16pt;
+    font-weight: 700;
+    color: #6b7280;
+    letter-spacing: 0.02em;
+    line-height: 1.05;
+    margin: 0;
   }
-  /* When company logo lockup is present, names live in the artwork — avoid duplicate. */
-  .page-header.has-logo .lh-logo .co-ar,
-  .page-header.has-logo .lh-logo .co-en {
-    display: none;
+  .lh-brand .brand-secondary {
+    font-family: "Segoe UI", Arial, sans-serif;
+    font-size: 9pt;
+    font-weight: 400;
+    color: #9ca3af;
+    letter-spacing: 0.04em;
+    margin: 2pt 0 0;
+  }
+  .lh-brand .co-ar {
+    display: block;
+    font-size: 9pt;
+    font-weight: 600;
+    margin: 2pt 0 0;
+    line-height: 1.2;
+    color: #6b7280;
+    direction: rtl;
+    text-align: left;
   }
   .lh-meta {
     grid-column: 3;
@@ -156,27 +163,31 @@
     direction: ltr;
     font-size: 8.5pt;
     line-height: 1.2;
-    color: var(--muted);
+    color: #6b7280;
     min-width: 0;
   }
   .lh-meta .meta-ar {
     direction: rtl;
     unicode-bidi: isolate;
     font-weight: 700;
-    font-size: 10pt;
-    color: var(--navy);
+    font-size: 9pt;
+    color: #4b5563;
   }
   .lh-meta .voucher {
     font-weight: 700;
-    font-size: 11pt;
+    font-size: 10.5pt;
     margin-top: 1pt;
     line-height: 1.15;
-    color: var(--navy);
+    color: #374151;
     letter-spacing: 0.3pt;
+    font-family: "Segoe UI", Arial, monospace;
   }
 
   .page-footer { display: none !important; }
   .page-label-sample { display: none !important; }
+  .doc-footer-chrome {
+    display: none !important; /* stamped post-print via letterhead-footer-meta */
+  }
 
   .sheet {
     padding-top: 8pt;
@@ -518,61 +529,330 @@
 
   body.engine-pisa .col-ar { direction: ltr; text-align: right; }
 
-  /* Offer letter compatibility (shares this base) */
+  /* ===== Focus Soft Offer Letter (matched to sample PDF) ===== */
+  .offer-focus {
+    border: 0.75pt solid #1a1a1a;
+    background: var(--paper);
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+  }
+  .offer-titles {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    direction: ltr;
+    border-bottom: 0.55pt solid #1a1a1a;
+  }
+  .offer-titles .ot-en,
+  .offer-titles .ot-ar {
+    text-align: center;
+    font-weight: 700;
+    font-size: 11pt;
+    padding: 5pt 6pt 4pt;
+    text-decoration: underline;
+    text-underline-offset: 2pt;
+    color: var(--navy);
+  }
+  .offer-titles .ot-en {
+    border-right: 0.55pt solid #1a1a1a;
+    direction: ltr;
+  }
+  .offer-titles .ot-ar { direction: rtl; }
+  .offer-pair {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    direction: ltr;
+    align-items: start;
+    border-bottom: 0.35pt solid #d8dde6;
+  }
+  .offer-pair:last-child { border-bottom: none; }
+  .offer-pair .o-en {
+    border-right: 0.55pt solid #1a1a1a;
+    padding: 4pt 7pt;
+    direction: ltr;
+    text-align: left;
+    font-size: 8.5pt;
+    line-height: 1.35;
+  }
+  .offer-pair .o-ar {
+    padding: 4pt 7pt;
+    direction: rtl;
+    text-align: right;
+    font-size: 9pt;
+    line-height: 1.4;
+  }
+  .offer-pair .o-en p,
+  .offer-pair .o-ar p {
+    margin: 0 0 3pt 0;
+  }
+  .offer-pair .o-en p:last-child,
+  .offer-pair .o-ar p:last-child { margin-bottom: 0; }
+  .offer-meta .meta-line {
+    margin: 0 0 2.5pt 0;
+    line-height: 1.3;
+  }
+  .offer-meta .meta-line:last-child { margin-bottom: 0; }
+  .offer-pay-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    direction: ltr;
+    align-items: center;
+    border-bottom: 0.35pt solid #d8dde6;
+    min-height: 18pt;
+  }
+  .offer-pay-row .pay-en,
+  .offer-pay-row .pay-ar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8pt;
+    padding: 3pt 7pt;
+  }
+  .offer-pay-row .pay-en {
+    border-right: 0.55pt solid #1a1a1a;
+    direction: ltr;
+  }
+  .offer-pay-row .pay-ar { direction: rtl; }
+  .offer-pay-row .pay-lab { font-size: 9pt; color: var(--ink); }
+  .offer-pay-row .amt {
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    min-width: 4.5em;
+    text-align: center;
+  }
+  .offer-pay-total .pay-lab { font-weight: 700; }
+  .offer-words .o-en,
+  .offer-words .o-ar { padding-top: 5pt; padding-bottom: 5pt; }
+  .closing-line { margin-top: 5pt !important; }
+
+  .offer-sig {
+    display: grid;
+    grid-template-columns: 1fr 1.1fr 1fr;
+    gap: 8pt;
+    align-items: end;
+    margin-top: 8pt;
+    direction: ltr;
+    page-break-inside: avoid;
+  }
+  .sig-emp-er,
+  .sig-emp-ee {
+    display: flex;
+    flex-direction: column;
+    min-height: 78pt;
+  }
+  .sig-emp-er .sig-pad,
+  .sig-emp-ee .sig-pad {
+    flex: 1 1 auto;
+    min-height: 42pt;
+    border-bottom: 0.7pt solid var(--navy);
+    margin-bottom: 3pt;
+  }
+  .sig-emp-er .sig-name,
+  .sig-emp-ee .sig-name {
+    font-weight: 700;
+    font-size: 9.5pt;
+    margin: 2pt 0;
+    text-align: center;
+  }
+  .sig-emp-er .sig-lab,
+  .sig-emp-ee .sig-lab {
+    font-weight: 700;
+    font-size: 9pt;
+    text-align: center;
+    color: var(--navy);
+  }
+  .sig-stamp {
+    border: 1.1pt solid #1e4f9c;
+    border-radius: 6pt;
+    padding: 6pt 8pt;
+    text-align: center;
+    min-height: 72pt;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 1pt;
+    background: #fff;
+  }
+  .sig-stamp img {
+    height: auto;
+    width: auto;
+    max-height: 40px;
+    max-width: 110px;
+    object-fit: contain;
+    margin-bottom: 1pt;
+  }
+
+  /* Form-builder print zones (custom fields) — compact Focus-compatible chrome */
+  .lc-section {
+    font-size: 8.5pt;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--navy);
+    margin: 8pt 0 4pt;
+    padding-bottom: 2pt;
+    border-bottom: 0.5pt solid var(--rule);
+  }
+  .lc-grid { width: 100%; border-collapse: collapse; }
+  .lc-grid th {
+    text-align: left;
+    font-size: 8pt;
+    color: var(--muted);
+    font-weight: 700;
+    width: 36%;
+    padding: 2pt 4pt 2pt 0;
+    vertical-align: top;
+  }
+  .lc-grid td { font-size: 9pt; padding: 2pt 0; vertical-align: top; color: var(--ink); }
+  .lc-mini-lbl {
+    font-size: 7.5pt; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.04em; color: var(--muted); margin: 0 0 1pt;
+  }
+  .lc-mini-val { font-size: 9pt; color: var(--ink); margin: 0 0 4pt; }
+  .lc-intro { margin: 0 0 6pt; font-size: 9pt; }
+  .lc-hline { border: none; border-top: 0.5pt solid var(--rule); margin: 6pt 0; }
+  .lc-spacer { display: block; min-height: 8pt; }
+  .lc-page-break { page-break-before: always; break-before: page; height: 0; }
+  .lc-bold { font-weight: 700; }
+  .lc-italic { font-style: italic; }
+  .lc-pre { white-space: pre-wrap; }
+  .lc-keep { page-break-inside: avoid; break-inside: avoid; }
+  .lc-align-left { text-align: left; }
+  .lc-align-center { text-align: center; }
+  .lc-align-right { text-align: right; }
+  .lc-align-justify { text-align: justify; }
+  .lc-size-small { font-size: 8pt; }
+  .lc-size-normal { font-size: inherit; }
+  .lc-size-large { font-size: 10.5pt; font-weight: 600; }
+  .lc-size-xlarge { font-size: 12pt; font-weight: 700; }
+  .lc-vspace-tight { margin-bottom: 1pt !important; }
+  .lc-vspace-normal { margin-bottom: 4pt !important; }
+  .lc-vspace-loose { margin-bottom: 10pt !important; }
+  .lc-vspace-section { margin-bottom: 12pt !important; }
+  .lc-border-none { border: none; }
+  .lc-border-underline { border-bottom: 0.5pt solid var(--rule); padding-bottom: 1pt; }
+  .lc-border-box { border: 0.5pt solid var(--rule); padding: 2pt 4pt; }
+  .lc-border-top { border-top: 0.5pt solid var(--rule); padding-top: 2pt; }
+  .lc-border-bottom { border-bottom: 0.5pt solid var(--rule); padding-bottom: 2pt; }
+  .lc-indent-none { padding-left: 0; }
+  .lc-indent-indent { padding-left: 10pt; }
+  .lc-indent-double { padding-left: 20pt; }
+  .lc-color-default { color: inherit; }
+  .lc-color-muted { color: var(--muted); }
+  .lc-color-emphasis { color: var(--navy); }
+  .lc-color-danger { color: #b91c1c; }
+  .lc-lh-compact { line-height: 1.25; }
+  .lc-lh-normal { line-height: 1.4; }
+  .lc-lh-relaxed { line-height: 1.65; }
+  .lc-bg-none { background: transparent; }
+  .lc-bg-tint { background: var(--navy-soft); padding: 2pt 4pt; }
+  .lc-bg-shade { background: var(--gold-soft); padding: 3pt 5pt; }
+  .lc-stack { margin: 0 0 6pt; }
+  .sig-stamp .stamp-ar { font-size: 9pt; direction: rtl; color: #1e4f9c; }
+  .sig-stamp .stamp-en { font-size: 9pt; font-weight: 700; color: #1e4f9c; }
+  .sig-stamp .stamp-cr { font-size: 8pt; color: #1e4f9c; }
+  .sig-stamp .stamp-addr { font-size: 7pt; color: var(--muted); max-width: 160pt; line-height: 1.25; }
+  .offer-sig-date {
+    text-align: center;
+    margin: 6pt 0 0;
+    font-size: 9pt;
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  /* Legacy offer helpers kept for older fragments */
   .doc-title { text-align: center; margin: 8pt 0 12pt; }
   .doc-title .ar { font-size: 16pt; font-weight: 700; margin: 0; direction: rtl; }
   .doc-title .en { font-size: 10pt; margin: 4pt 0 0; direction: ltr; }
   .meta-grid { width: 100%; border-collapse: collapse; margin-bottom: 10pt; }
   .meta-grid .k { font-weight: 700; width: 30%; }
   .article { margin: 0 0 10pt; }
-  .article .h-ar { font-weight: 700; direction: rtl; text-align: right; }
-  .article .h-en { display: block; font-size: 8.5pt; color: #444; direction: ltr; }
-  .article .en-body { direction: ltr; font-size: 9pt; color: #333; }
   .lead { margin: 0 0 8pt; }
   .lead-en { direction: ltr; font-size: 9pt; color: #444; }
-  .sig-grid { display: grid; grid-template-columns: 1fr 1fr; direction: ltr; gap: 12pt; margin-top: 16pt; }
+  .sig-grid { display: grid; grid-template-columns: 1fr 1fr; direction: ltr; gap: 14pt; margin-top: 18pt; align-items: stretch; }
   .sig-grid .sig-box, .sig-grid .employee, .sig-grid .employer {
-    border: 0.7pt solid #111; padding: 10pt; min-height: 120pt;
+    border: 0.7pt solid var(--navy);
+    padding: 10pt 10pt 8pt;
+    min-height: 168pt;
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
   }
-  .sig-grid .ttl { font-weight: 700; }
-  .sig-grid .ttl-en { display: block; font-size: 8pt; direction: ltr; margin-bottom: 20pt; }
-  .sig-grid .space { height: 24pt; }
-  .sig-grid .uline { border-top: 0.7pt solid #111; padding-top: 4pt; }
-  .stamp-box { margin-top: 8pt; border: 1pt dashed #888; height: 36pt; display:flex; align-items:center; justify-content:center; font-size: 8pt; }
+  .sig-grid .ttl { font-weight: 700; margin: 0; color: var(--navy); }
+  .sig-grid .ttl-en { display: block; font-size: 8pt; direction: ltr; margin: 2pt 0 0; color: var(--muted); }
+  .sig-grid .sig-pad {
+    flex: 1 1 auto;
+    min-height: 72pt;
+    height: 72pt;
+    margin: 12pt 0 0;
+  }
+  .sig-grid .space { height: 72pt; }
+  .sig-grid .uline {
+    border-top: 0.7pt solid var(--navy);
+    padding-top: 4pt;
+    margin-top: 0;
+    min-height: 28pt;
+    font-size: 9pt;
+  }
+  .stamp-box {
+    margin-top: auto;
+    border: 0.7pt solid var(--navy);
+    height: 40pt;
+    min-height: 40pt;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 8pt;
+    color: var(--muted);
+    box-sizing: border-box;
+  }
+  .stamp-box--solid { border-style: solid; opacity: 1; }
+  .salary .amt-en {
+    direction: ltr;
+    unicode-bidi: isolate;
+    font-variant-numeric: tabular-nums;
+    font-weight: 700;
+  }
   .words-box { margin: 8pt 0; padding: 6pt; background: var(--field); }
   .words-box .lbl { font-weight: 700; }
   .words-box .en { display: block; direction: ltr; font-size: 8.5pt; margin-top: 3pt; }
 </style>
 </head>
-<body>
-  <script type="application/json" id="focus-footer-meta">{{ {
-    "co": ((company.name ~ (" W.L.L" if company.name and "W.L.L" not in company.name|upper else "")) if company.name else ""),
-    "ar": (company.arabic_name if company.arabic_name and company.arabic_name != company.name else ""),
-    "addr": ((company.address or "") ~ ((" · CR " ~ company.cr_no) if company.cr_no else "")),
-    "mid": ((doc.title ~ " · " ~ doc.voucher_no) if doc.voucher_no else (doc.title or "")),
-    "page_ar": false
-  }|tojson }}</script>
+<body class="letterhead-print">
+  <script type="application/json" id="letterhead-footer-meta">{{ letterhead_footer_json | safe }}</script>
+  {# Legacy Focus footer meta removed — Atlas letterhead stamp is authoritative. #}
 
   <div class="page-footer" aria-hidden="true"></div>
   <div class="page-label-sample" aria-hidden="true"></div>
+  <div id="footer_content" class="doc-footer-chrome" aria-hidden="true">
+    {% if letterhead_line1 %}{{ letterhead_line1 }}{% endif %}
+    {% if letterhead_line1 and letterhead_line2 %}<br/>{% endif %}
+    {% if letterhead_line2 %}{{ letterhead_line2 }}{% endif %}
+  </div>
 
   <table class="print-shell">
     <thead>
       <tr>
         <th scope="col">
           <div class="page-header{% if logo_src %} has-logo{% endif %}">
-            <div class="lh-left" aria-hidden="true"></div>
             <div class="lh-logo">
-              {% set initials = (company.name or 'CO')|replace('W.L.L','')|replace('WLL','')|trim %}
               {% if logo_src %}
-              {# Company logo — resolved per render from branding/MSSQL; updates when company logo changes. #}
-              <img src="{{ logo_src }}" alt="{{ company.name }}" />
+              <img src="{{ logo_src }}" alt="" />
               {% else %}
+              {% set initials = (company.name or 'CO')|replace('W.L.L','')|replace('WLL','')|trim %}
               <span class="mono ltr" dir="ltr">{{ (initials.split(' ')[0][:1] ~ (initials.split(' ')[1][:1] if initials.split(' ')|length > 1 else initials[1:2]))|upper }}</span>
-              {% if company.arabic_name and company.arabic_name != company.name %}
-              <span class="co-ar">{{ company.arabic_name }}</span>
               {% endif %}
-              <span class="co-en ltr" dir="ltr">{{ company.name }}{% if company.name and 'W.L.L' not in company.name|upper %} W.L.L.{% endif %}</span>
+            </div>
+            <div class="lh-brand">
+              <div class="brand-primary">{{ company.brand_primary or company.name }}</div>
+              {% if company.brand_secondary %}
+              <div class="brand-secondary">{{ company.brand_secondary }}</div>
+              {% endif %}
+              {% if company.cr_no %}
+              <div class="brand-secondary" style="letter-spacing:0.02em;">CR: {{ company.cr_no }}</div>
+              {% endif %}
+              {% if company.arabic_name and company.arabic_name != company.name %}
+              <div class="co-ar">{{ company.arabic_name }}</div>
               {% endif %}
             </div>
             <div class="lh-meta">
@@ -589,6 +869,10 @@
         <td>
           <div class="sheet">
             {% block content %}{% endblock %}
+            {# Extra Form Builder fields (print_include) — after Focus body #}
+            {% set _zone = 'middle' %}{% include "documents/lifecycle/_print_zone.html" %}
+            {% set _zone = 'footer' %}{% include "documents/lifecycle/_print_zone.html" %}
+            {% set _zone = 'signatures' %}{% include "documents/lifecycle/_print_zone.html" %}
           </div>
         </td>
       </tr>

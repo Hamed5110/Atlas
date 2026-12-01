@@ -96,9 +96,10 @@ class Employee(Entity):
 
     code: str
     full_name: str
-    company_id: UUID
+    company_id: str
     join_date: date
     department: str = ""
+    emp_department: str = ""
     branch: str = ""
     pay_group: str = ""
     repair_center: str = ""
@@ -124,6 +125,9 @@ class Employee(Entity):
     contract_type: str = ""
     origin_country: str = ""
     employment_status: str = "active"
+    basic_salary: Decimal | None = None
+    hra: Decimal | None = None
+    special_duty_allowance: Decimal | None = None
     monthly_salary: Decimal | None = None
     probation_end_date: date | None = None
     active: bool = True

@@ -20,8 +20,26 @@ def test_offer_letter_issue_and_pdf(
     offer = next(
         t for t in templates.json()["templates"] if t["key"] == "offer_default"
     )
+    company_id = ensure_company(client, admin_headers)
+    # Arabic-primary letters are blocked until the employee has an Arabic name.
+    params = {
+        "nature_of_employment": "Permanent",
+        "joining_date": "2026-09-01",
+        "document_date": "2026-09-01",
+        "probation_months": "3",
+        "basic": "500",
+        "annual_leave_days": "30",
+        "offer_valid_until": (date.today() + timedelta(days=14)).isoformat(),
+    }
+    unnamed = create_employee(client, admin_headers, company_id=company_id)
+    blocked = client.post(
+        "/v1/documents",
+        headers=admin_headers,
+        json={"kind": offer["kind"], "template_key": offer["key"], "employee_id": unnamed["id"], "params": params},
+    )
+    assert blocked.status_code == 422 and blocked.json()["code"] == "arabic_name_required"
     employee = create_employee(
-        client, admin_headers, company_id=ensure_company(client, admin_headers)
+        client, admin_headers, company_id=company_id, arabic_name="موظف اختبار"
     )
     issued = client.post(
         "/v1/documents",
@@ -30,15 +48,7 @@ def test_offer_letter_issue_and_pdf(
             "kind": offer["kind"],
             "template_key": offer["key"],
             "employee_id": employee["id"],
-            "params": {
-                "nature_of_employment": "Permanent",
-                "joining_date": "2026-09-01",
-                "document_date": "2026-09-01",
-                "probation_months": "3",
-                "basic": "500",
-                "annual_leave_days": "30",
-                "offer_valid_until": (date.today() + timedelta(days=14)).isoformat(),
-            },
+            "params": params,
         },
     )
     assert issued.status_code == 201, issued.text

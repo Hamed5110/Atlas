@@ -47,7 +47,7 @@ class TestLoanCreateAndSchedule:
 
 
 class TestLoanPayments:
-    """Payments reduce outstanding and rebuild schedules."""
+    """Payments reduce outstanding and are applied against the agreed EMI plan."""
 
     def test_partial_payment_reduces_outstanding_and_schedule(
         self, client: TestClient, admin_headers: dict[str, str]
@@ -74,7 +74,43 @@ class TestLoanPayments:
         schedule = client.get(
             f"/v1/loans/{loan['id']}/schedule", headers=admin_headers
         ).json()
-        assert Decimal(str(schedule[0]["opening_balance"])) == Decimal("1100")
+        assert len(schedule) == 12
+        assert Decimal(str(schedule[0]["opening_balance"])) == Decimal("1200")
+        assert schedule[0]["status"] == "paid"
+        assert all(Decimal(str(row["payment"])) == Decimal("100") for row in schedule)
+        assert sum(Decimal(str(row["balance_due"])) for row in schedule) == Decimal("1100")
+
+    def test_payment_above_emi_rolls_into_next_installment(
+        self, client: TestClient, admin_headers: dict[str, str]
+    ) -> None:
+        """BHD 150 on a 100/month plan: #1 paid, #2 half paid, EMI unchanged, list shows paid."""
+        employee = create_employee(client, admin_headers)
+        loan = create_loan(
+            client, admin_headers, str(employee["id"]), principal="500", installments=5
+        )
+        client.post(
+            f"/v1/loans/{loan['id']}/payments",
+            headers=admin_headers,
+            json={"amount": "150", "paid_on": date.today().isoformat(), "reference": "R1"},
+        )
+        schedule = client.get(f"/v1/loans/{loan['id']}/schedule", headers=admin_headers).json()
+        assert [row["status"] for row in schedule[:2]] == ["paid", "partial"]
+        assert schedule[2]["status"] in {"due", "overdue"}
+        assert Decimal(str(schedule[1]["balance_due"])) == Decimal("50")
+        assert Decimal(str(schedule[2]["payment"])) == Decimal("100")
+        run = client.post(
+            "/v1/loans/run-emi", headers=admin_headers, json={"employee_id": employee["id"]}
+        )
+        assert run.status_code == 200, run.text
+        rerun = client.get(f"/v1/loans/{loan['id']}/schedule", headers=admin_headers).json()
+        assert rerun == schedule
+        listed = client.get(
+            f"/v1/loans?employee_id={employee['id']}", headers=admin_headers
+        ).json()
+        assert Decimal(str(listed[0]["paid_amount"])) == Decimal("150")
+        assert listed[0]["last_paid_on"] == date.today().isoformat()
+        history = client.get(f"/v1/loans/{loan['id']}/payments", headers=admin_headers).json()
+        assert [Decimal(str(p["amount"])) for p in history] == [Decimal("150")]
 
     def test_overpayment_rejected(
         self, client: TestClient, admin_headers: dict[str, str]

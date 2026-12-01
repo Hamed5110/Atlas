@@ -11,6 +11,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from airfare_management.domain.models import DomainError
 from airfare_management.infrastructure import finance_ledger as gl
 
 
@@ -88,7 +89,7 @@ def _build_session() -> sessionmaker[Session]:
     return sessionmaker(bind=engine, expire_on_commit=False)
 
 
-def test_seed_coa_inserts_six_accounts() -> None:
+def test_seed_coa_inserts_default_accounts() -> None:
     sessions = _build_session()
     with sessions() as session:
         assert gl.tables_ready(session) is True
@@ -96,12 +97,15 @@ def test_seed_coa_inserts_six_accounts() -> None:
         raw = session.connection().execute(
             text("SELECT code FROM finance_accounts ORDER BY code")
         ).fetchall()
-        assert [r[0] for r in raw] == ["1000", "1100", "1200", "2100", "4000", "5000"], raw
-        assert len(accounts) == 6, accounts
+        # 3200 Opening Balance Equity carries brought-forward loans (no cash is posted).
+        expected = ["1000", "1100", "1200", "2100", "3200", "4000", "5000"]
+        assert [r[0] for r in raw] == expected, raw
+        assert len(accounts) == len(expected), accounts
     sessions.kw["bind"].dispose()
 
 
 def test_ticket_issue_loan_journal_balances() -> None:
+    """Make loan: drawn releases 2100; loan principal posts receivable / cash."""
     sessions = _build_session()
     with sessions() as session:
         posted = gl.post_ticket_issue(
@@ -110,27 +114,96 @@ def test_ticket_issue_loan_journal_balances() -> None:
             employee_id=uuid4(),
             ticket_id="t-1",
             entry_date=date(2026, 9, 7),
-            company_payout=Decimal("100.000"),
-            loan_principal=Decimal("50.000"),
-            employee_payable=Decimal("50.000"),
+            company_payout=Decimal("0"),
+            loan_principal=Decimal("82.290"),
+            employee_payable=Decimal("82.290"),
             ticket_cost=Decimal("150.000"),
             excess_handling="CONVERT_TO_LOAN",
+            entitlement_drawn=Decimal("67.710"),
+        )
+        assert posted is not None
+        assert posted["total_debit"] == posted["total_credit"]
+        # drawn expense 67.71 + loan 82.29 = 150
+        assert posted["total_debit"] == Decimal("150.00")
+        tb = gl.trial_balance(session, "co-1")
+        assert tb["balanced"] is True
+        report = gl.ledger_report(session, "co-1", account_code="1200")
+        assert any(e["account_code"] == "1200" for e in report["entries"])
+        liab = gl.ledger_report(session, "co-1", account_code="2100")
+        assert any(e["account_code"] == "2100" for e in liab["entries"])
+    sessions.kw["bind"].dispose()
+
+
+def test_entitlement_amount_gl_posts_top_up_plus_drawn() -> None:
+    """ENTITLEMENT_AMOUNT: expense = drawn + top-up; cash = top-up only."""
+    sessions = _build_session()
+    with sessions() as session:
+        posted = gl.post_ticket_issue(
+            session,
+            company_id="co-1",
+            employee_id=uuid4(),
+            ticket_id="t-ent",
+            entry_date=date(2026, 9, 7),
+            company_payout=Decimal("82.290"),
+            loan_principal=None,
+            employee_payable=Decimal("0"),
+            ticket_cost=Decimal("150.000"),
+            excess_handling="ENTITLEMENT_AMOUNT",
+            entitlement_drawn=Decimal("67.710"),
         )
         assert posted is not None
         assert posted["total_debit"] == posted["total_credit"]
         assert posted["total_debit"] == Decimal("150.00")
-        tb = gl.trial_balance(session, "co-1")
-        assert tb["balanced"] is True
-        assert tb["total_debit"] == "150.00"
-        report = gl.ledger_report(session, "co-1", account_code="1200")
-        assert any(e["account_code"] == "1200" for e in report["entries"])
+    sessions.kw["bind"].dispose()
+
+
+def test_self_paid_posts_entitlement_draw_only() -> None:
+    """SELF_PAID: non-cash drawn journal; employee cash not AR."""
+    sessions = _build_session()
+    with sessions() as session:
+        posted = gl.post_ticket_issue(
+            session,
+            company_id="co-1",
+            employee_id=uuid4(),
+            ticket_id="t-self",
+            entry_date=date(2026, 9, 7),
+            company_payout=Decimal("0"),
+            loan_principal=None,
+            employee_payable=Decimal("82.290"),
+            ticket_cost=Decimal("150.000"),
+            excess_handling="SELF_PAID",
+            entitlement_drawn=Decimal("67.710"),
+        )
+        assert posted is not None
+        assert posted["total_debit"] == Decimal("67.71")
+    sessions.kw["bind"].dispose()
+
+
+def test_self_paid_full_ignores_pot_marker_as_loan() -> None:
+    """SELF_PAID_FULL may store fare−pot in excess_cost; that must not GL as a loan."""
+    sessions = _build_session()
+    with sessions() as session:
+        posted = gl.post_ticket_issue(
+            session,
+            company_id="co-1",
+            employee_id=uuid4(),
+            ticket_id="t-full-self",
+            entry_date=date(2026, 9, 7),
+            company_payout=Decimal("0"),
+            loan_principal=Decimal("82.290"),  # pot marker, not a loan
+            employee_payable=Decimal("150.000"),
+            ticket_cost=Decimal("150.000"),
+            excess_handling="SELF_PAID_FULL",
+            entitlement_drawn=Decimal("67.710"),  # ignored — pot kept
+        )
+        assert posted is None  # no company cash / loan / receivable / draw
     sessions.kw["bind"].dispose()
 
 
 def test_unbalanced_journal_rejected() -> None:
     sessions = _build_session()
     with sessions() as session:
-        with pytest.raises(Exception):
+        with pytest.raises(DomainError, match="unbalanced"):
             gl.post_journal(
                 session,
                 company_id="co-1",

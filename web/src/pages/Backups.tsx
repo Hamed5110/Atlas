@@ -56,15 +56,18 @@ export function BackupsPage() {
 
   const restoreMutation = useMutation({
     mutationFn: (fileName: string) =>
-      api<{ restored?: Record<string, number> }>("/admin/backups/restore", {
+      api<{ restored?: Record<string, number>; kind?: string }>("/admin/backups/restore", {
         method: "POST",
-        body: { file_name: fileName },
+        body: { file_name: fileName, confirm: "RESTORE_CONFIRM" },
       }),
     onSuccess: (result) => {
       const summary = Object.entries(result.restored ?? {})
         .map(([table, count]) => `${table}: ${count}`)
         .join(" · ");
-      toast.success("Restore complete", summary || "Data restored.");
+      toast.success(
+        "Restore complete",
+        summary || (result.kind === "mssql" ? "Database restored from .bak." : "Data restored.")
+      );
       setRestoring(null);
       queryClient.invalidateQueries();
     },

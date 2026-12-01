@@ -2,7 +2,7 @@ import { test, expect } from "../fixtures/auth";
 
 test("employee form labels are visible", async ({ page }) => {
   await page.goto("/");
-  await page.locator('nav .nav-button[data-module="employees"]').click();
+  await page.getByTestId("nav-employee-master").click();
   const createButton = page.getByRole("button", { name: /create|add|new/i }).first();
   if (await createButton.count()) {
     await createButton.click();

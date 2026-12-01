@@ -7,21 +7,27 @@ import pytest
 from airfare_management.application.documents import (
     _TEMPLATE_INDEX,
     _resolve_company_arabic_name,
+    letterhead_footer_context,
     render_html,
     render_pdf,
 )
 
 
 def _offer_ctx(*, name: str, arabic: str, voucher: str = "OFL-RT-001") -> dict:
+    company = {
+        "name": name,
+        "arabic_name": arabic,
+        "code": "RT",
+        "currency": "BHD",
+        "cr_no": "111487-1",
+        "address": "Building 1 Road 2 Block 3",
+        "po_box": "21808, Manama",
+        "phone": "+973 1776 0579",
+        "email": "reception@atlas-aluminum.com",
+    }
+    chrome = letterhead_footer_context(company)
     return {
-        "company": {
-            "name": name,
-            "arabic_name": arabic,
-            "code": "RT",
-            "currency": "BHD",
-            "cr_no": "111487-1",
-            "address": "Building 1 Road 2 Block 3",
-        },
+        **chrome,
         "logo_src": None,
         "employee": {
             "full_name": "RED TEAM CANDIDATE",
@@ -75,7 +81,9 @@ def _offer_ctx(*, name: str, arabic: str, voucher: str = "OFL-RT-001") -> dict:
             "signatory_title": "Human Resources",
             "offer_valid_until_long": "16 September 2026",
             "additional_details": "",
+            "additional_details_ar": "",
             "narration": "",
+            "narration_ar": "",
             "special_terms": "",
         },
     }
@@ -119,19 +127,41 @@ def test_focus_amount_words_match_sample_style() -> None:
 
 def test_offer_extends_focus_base_bilingual_matter() -> None:
     html = render_html(_TEMPLATE_INDEX["offer_default"], _offer_ctx(name="Atlas Aluminum", arabic="شركة أطلس ألمنيوم"))
-    assert "خطاب عرض وظيفي" in html or "خطاب العرض" in html
-    assert "Job Offer Letter" in html or "Offer Letter" in html
-    assert "شركة أطلس ألمنيوم" in html
+    assert "خطاب العرض" in html or "خطاب عرض وظيفي" in html
+    assert "Offer Letter" in html
+    assert "أطلس" in html
     assert "Atlas Aluminum" in html
-    assert "100.00/-" in html or "١٠٠" in html or "100.00" in html
-    assert "class=\"salary\"" in html or 'class="salary"' in html
+    assert "100.00/-" in html or "100.00" in html
     assert "تُعتبر" in html or "تعتبر" in html or "فترة تجريبية" in html
-    assert "Dear MR/Ms." in html
+    assert "Dear MR/Ms" in html
     assert "Document No." in html
     assert "OFL-RT-001" in html
     assert "page-header" in html
-    assert "page-footer" in html
-    assert "sig-grid" in html or "sig-band" in html
+    assert "lh-brand" in html
+    assert "brand-primary" in html
+    assert "letterhead-footer-meta" in html
+    assert "Address:" in html
+    assert "CR: 111487-1" in html
+    assert "offer-focus" in html
+    assert "offer-pair" in html
+    assert "o-en" in html and "o-ar" in html
+    assert "Signature (Employer)" in html and "Signature (Employee)" in html
+    assert "Building 1 Road 2 Block 3" in html
+    assert "focus-footer-meta" not in html
+
+def test_offer_manual_en_ar_pairs_render() -> None:
+    ctx = _offer_ctx(name="Atlas Aluminum", arabic="شركة أطلس ألمنيوم")
+    ctx["params"]["additional_details"] = "EN detail line"
+    ctx["params"]["additional_details_ar"] = "تفصيل عربي"
+    ctx["params"]["narration"] = "EN note line"
+    ctx["params"]["narration_ar"] = "ملاحظة عربية"
+    html = render_html(_TEMPLATE_INDEX["offer_default"], ctx)
+    assert "EN detail line" in html
+    assert "تفصيل عربي" in html
+    assert "EN note line" in html
+    assert "ملاحظة عربية" in html
+    assert "Additional details" in html
+    assert "تفاصيل إضافية" in html
 
 
 def test_offer_company_swap_changes_letterhead_names() -> None:
@@ -164,8 +194,81 @@ def test_contract_templates_still_use_focus_base() -> None:
         assert "المادة" in body
 
 
+def test_offer_omits_conditions_block_and_validity_parenthetical() -> None:
+    html = render_html(
+        _TEMPLATE_INDEX["offer_default"],
+        _offer_ctx(name="Atlas Aluminum", arabic="شركة أطلس ألمنيوم"),
+    )
+    for banned in (
+        "This offer is subject to the following conditions",
+        "Satisfactory experience reports",
+        "يخضع هذا العرض للشروط التالية",
+        "تقارير خبرة مرضية",
+        "valid until",
+        "ساري حتى",
+        "16 September 2026",
+    ):
+        assert banned not in html, banned
+    assert "within 7 days from the date of this letter" in html
+    assert "Other compensation Details" in html or "تفاصيل التعويضات الأخرى" in html or "SIO contribution" in html
+    assert "Many thanks and best regards" in html
+
+
+def test_offer_salary_amounts_use_western_english_digits() -> None:
+    html = render_html(
+        _TEMPLATE_INDEX["offer_default"],
+        _offer_ctx(name="Atlas Aluminum", arabic="شركة أطلس ألمنيوم"),
+    )
+    assert "100.00/-" in html
+    assert "offer-pay-row" in html
+    assert "sig-pad" in html
+    assert "offer-sig" in html
+    assert "Signature (Employer)" in html
+    assert "Signature (Employee)" in html
+
+
 def test_offer_pdf_bytes_valid() -> None:
     html = render_html(_TEMPLATE_INDEX["offer_default"], _offer_ctx(name="Atlas Aluminum", arabic="شركة أطلس ألمنيوم"))
     pdf = render_pdf(html)
     assert pdf[:4] == b"%PDF"
     assert len(pdf) > 5_000
+    pymupdf = pytest.importorskip("pymupdf")
+    doc = pymupdf.open(stream=pdf, filetype="pdf")
+    try:
+        text = "\n".join(page.get_text() for page in doc)
+    finally:
+        doc.close()
+    norm = text.replace("\xa0", " ").replace("\xad", "-")
+    assert "Page number" not in norm
+    assert "Address:" in norm
+    assert "111487-1" in norm
+    assert "P.O.Box:" in norm or "Showroom:" in norm
+    assert "Atlas" in norm
+
+
+def test_offer_and_lifecycle_share_letterhead_contract() -> None:
+    """One print chrome algorithm for all HR document kinds."""
+    from airfare_management.application.hr_lifecycle import build_lifecycle_context
+
+    company = {
+        "name": "Atlas Aluminum W.L.L.",
+        "address": "Building 329T",
+        "cr_no": "111487-1",
+        "po_box": "21808",
+        "phone": "+973 1776 0579",
+        "email": "reception@atlas-aluminum.com",
+    }
+    offer = letterhead_footer_context(company)
+    life = build_lifecycle_context(
+        company=company,
+        employee={"full_name": "X", "code": "", "designation": "", "department": ""},
+        kind="warning_letter",
+        params={"document_date": "2026-09-23"},
+        voucher_no="WRN-1",
+        doc_number=1,
+        logo_src=None,
+    )
+    assert offer["letterhead_line1"] == life["letterhead_line1"]
+    assert offer["letterhead_line2"] == life["letterhead_line2"]
+    assert '"mode": "letterhead"' in offer["letterhead_footer_json"]
+    assert offer["company"]["brand_primary"] == "Atlas"

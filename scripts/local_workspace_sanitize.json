@@ -1,6 +1,12 @@
 {
   "database": "HCM_Airfare_Management",
   "quarantine_root": "C:\\Airfare_Allowance\\unwanted",
+  "default_min_age_days": 0,
+  "min_age_days": {
+    "junk_dir": 1,
+    "junk_file": 0,
+    "stale_duplicate": 0
+  },
   "roots": [
     {
       "path": "C:\\Airfare_Allowance",
@@ -27,14 +33,38 @@
     "src",
     "atlas-next",
     "tests",
+    "var",
+    "data",
+    "sql",
+    "docs",
+    "companion",
+    "evolution-api",
     ".pdf_fonts",
     ".tmp_airports",
     "unwanted"
   ],
+  "never_touch_globs": [
+    ".env",
+    ".env.*",
+    "var/**",
+    "data/**",
+    "src/**",
+    "migrations/**",
+    "sql/**",
+    "atlas-next/**",
+    "src/airfare_management/interface/web_dist_next/**",
+    "**/attachments/**",
+    "**/*.mdf",
+    "**/*.ldf",
+    "**/*.bak",
+    "**/new backup/**",
+    "**/backup/**",
+    "**/backups/**",
+    "**/credentials.json",
+    "**/secrets.*"
+  ],
   "junk_file_globs": [
     "*.tmp",
-    "*.bak",
-    "*.log",
     "*.pyc",
     ".DS_Store",
     "Thumbs.db",
@@ -45,12 +75,26 @@
     ".pytest_cache",
     ".mypy_cache",
     ".ruff_cache",
+    ".hypothesis",
     ".pdf_runtime",
     ".tmp_chrome_profile",
-    ".tmp_chrome_profile2"
+    ".tmp_chrome_profile2",
+    ".tmp_brand"
+  ],
+  "junk_dir_prefixes": [
+    ".hotpatch-backup-",
+    ".tmp_"
   ],
   "junk_name_prefixes": [
     ".tmp_"
+  ],
+  "stale_duplicates": [
+    {
+      "path": "C:\\HCM Airfare\\web_dist_next",
+      "keep_if_exists": "C:\\HCM Airfare\\src\\airfare_management\\interface\\web_dist_next",
+      "root_role": "api_runtime",
+      "reason": "Stale root web_dist_next — live UI is interface\\web_dist_next"
+    }
   ],
   "dataset_globs": [
     ".tmp_airports/**",
@@ -76,7 +120,15 @@
     "test-results",
     "redist",
     ".wix",
-    "unwanted"
+    "unwanted",
+    "_quarantine",
+    "var",
+    "data",
+    "evolution-api",
+    "new backup",
+    "backups",
+    "backup"
   ],
+  "protected_names_extra_note": "SQL .bak and backup folders are never_touch + skipped",
   "max_delete_bytes": 5368709120
 }

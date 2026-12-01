@@ -59,8 +59,10 @@ async function globalSetup(config: FullConfig) {
         origin: baseURL,
         localStorage: [{ name: "airfare_theme", value: "light" }],
         sessionStorage: [
-          { name: "airfare_access_token", value: tokens.access_token },
-          { name: "airfare_refresh_token", value: tokens.refresh_token },
+          // atlas-next persists the whole session blob under this single key
+          // (see atlas-next/lib/auth.ts STORAGE_KEY). The legacy split keys
+          // (airfare_access_token / airfare_refresh_token) are not read by the app.
+          { name: "atlas.hcm.session", value: JSON.stringify(tokens) },
         ],
       },
     ],

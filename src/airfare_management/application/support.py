@@ -71,11 +71,11 @@ def _aware(value: datetime) -> datetime:
 
 
 def _success_rate(session: Session, check_code: str) -> float | None:
-    """Historical remediation success rate for a check, or None when unseen."""
+    """Historical success rate for a check (repairs + user feedback), or None when unseen."""
     rows = session.scalars(
         select(AiLearningEventRow.outcome).where(
             AiLearningEventRow.check_code == check_code,
-            AiLearningEventRow.event_type == "remediation",
+            AiLearningEventRow.event_type.in_(("remediation", "feedback")),
             AiLearningEventRow.outcome.in_(("success", "failed")),
         )
     ).all()
@@ -472,7 +472,7 @@ def _fix_locked_users(session: Session) -> int:
 
 
 def _fix_loans_missing_schedule(session: Session) -> int:
-    from airfare_management.domain.services import build_amortization_schedule
+    from airfare_management.application.loan_terms import fallback_plan
 
     loans = session.scalars(
         select(LoanRow).where(LoanRow.deleted_at.is_(None), LoanRow.status == "active")
@@ -489,12 +489,7 @@ def _fix_loans_missing_schedule(session: Session) -> int:
         ) or 0
         if count:
             continue
-        schedule = build_amortization_schedule(
-            principal=Decimal(str(loan.principal)),
-            annual_rate=Decimal(str(loan.annual_rate)),
-            installments=int(loan.installments),
-            first_due_date=loan.first_due_date,
-        )
+        schedule = fallback_plan(loan, Decimal(str(loan.principal)))
         now = datetime.now(UTC)
         for part in schedule:
             session.add(

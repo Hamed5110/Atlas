@@ -83,6 +83,91 @@ class TestTicketStatusTransitions:
         assert stale.status_code == 409
         assert stale.json()["code"] == "stale_version"
 
+    def test_reject_without_reason_is_422(
+        self, client: TestClient, admin_headers: dict[str, str]
+    ) -> None:
+        employee = create_employee(client, admin_headers)
+        ticket = create_ticket(client, admin_headers, str(employee["id"]))
+        ticket = advance_ticket(client, admin_headers, ticket, "submitted")
+        response = client.patch(
+            f"/v1/tickets/{ticket['id']}/status",
+            headers={**admin_headers, "If-Match": str(ticket["version"])},
+            json={"status": "rejected"},
+        )
+        assert response.status_code == 422
+
+    def test_reject_from_waiting_for_payment(
+        self, client: TestClient, admin_headers: dict[str, str]
+    ) -> None:
+        """approved (Waiting for payment) → rejected with reason."""
+        employee = create_employee(client, admin_headers)
+        ticket = create_ticket(client, admin_headers, str(employee["id"]))
+        ticket = advance_ticket(client, admin_headers, ticket, "submitted", "approved")
+        response = client.patch(
+            f"/v1/tickets/{ticket['id']}/status",
+            headers={**admin_headers, "If-Match": str(ticket["version"])},
+            json={"status": "rejected", "reason": "Payment cancelled by finance"},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "rejected"
+
+    def test_finance_manager_cannot_approve(
+        self,
+        client: TestClient,
+        admin_headers: dict[str, str],
+        finance_headers: dict[str, str],
+    ) -> None:
+        """Canonical FINANCE_MANAGER must not approve (UI + server)."""
+        employee = create_employee(client, admin_headers)
+        ticket = create_ticket(client, admin_headers, str(employee["id"]))
+        ticket = advance_ticket(client, admin_headers, ticket, "submitted")
+        response = client.patch(
+            f"/v1/tickets/{ticket['id']}/status",
+            headers={**finance_headers, "If-Match": str(ticket["version"])},
+            json={"status": "approved"},
+        )
+        assert response.status_code == 422, response.text
+        assert response.json()["code"] == "forbidden_transition"
+
+    def test_finance_manager_can_mark_paid(
+        self,
+        client: TestClient,
+        admin_headers: dict[str, str],
+        finance_headers: dict[str, str],
+    ) -> None:
+        employee = create_employee(client, admin_headers)
+        ticket = create_ticket(client, admin_headers, str(employee["id"]))
+        ticket = advance_ticket(client, admin_headers, ticket, "submitted", "approved")
+        response = client.patch(
+            f"/v1/tickets/{ticket['id']}/status",
+            headers={**finance_headers, "If-Match": str(ticket["version"])},
+            json={"status": "paid"},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "paid"
+
+    def test_allocation_issue_lands_in_waiting_for_approval(
+        self, client: TestClient, admin_headers: dict[str, str]
+    ) -> None:
+        employee = create_employee(client, admin_headers)
+        issued = client.post(
+            "/v1/allocations/issue",
+            headers=admin_headers,
+            json={
+                "employee_id": employee["id"],
+                "as_of_date": "2026-06-15",
+                "requested_ticket_amount": "120",
+                "excess_option": "SELF_PAID",
+                "origin_code": "BAH",
+                "destination_code": "DXB",
+                "notify_whatsapp": False,
+            },
+        )
+        assert issued.status_code == 201, issued.text
+        body = issued.json()
+        assert body["status"] == "submitted"
+        assert "Waiting for approval" in body.get("message", "")
+
 
 class TestTicketRouteValidation:
     """Create-time validation."""

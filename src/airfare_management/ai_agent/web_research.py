@@ -33,6 +33,8 @@ FETCH_ALLOW_PREFIXES = (
     "https://en.wikipedia.org/wiki/",
     "https://en.wikipedia.org/api/",
     "https://api.duckduckgo.com/",
+    "https://docs.evolutionfoundation.com.br/",
+    "https://github.com/EvolutionAPI/",
 )
 
 _TAG = re.compile(r"<[^>]+>")
@@ -122,6 +124,25 @@ def wikipedia_opensearch(query: str, *, limit: int = 5) -> dict[str, Any]:
     return {"provider": "wikipedia_opensearch", "query": query, "results": results}
 
 
+def wikipedia_search(query: str, *, limit: int = 2) -> dict[str, Any]:
+    """Wikipedia full-text search (no key); descriptions left empty so summaries get fetched."""
+    params = urllib.parse.urlencode(
+        {"action": "query", "list": "search", "srsearch": query, "srlimit": limit, "format": "json"}
+    )
+    _, body = _http_get(f"https://en.wikipedia.org/w/api.php?{params}")
+    hits = ((json.loads(body).get("query") or {}).get("search")) or []
+    results = [
+        {
+            "title": hit.get("title", ""),
+            "description": "",
+            "url": f"https://en.wikipedia.org/wiki/{urllib.parse.quote(str(hit.get('title', '')).replace(' ', '_'))}",
+        }
+        for hit in hits
+        if hit.get("title")
+    ]
+    return {"provider": "wikipedia_search", "query": query, "results": results}
+
+
 def fetch_allowlisted(url: str, *, max_chars: int = 4000) -> dict[str, Any]:
     """Fetch a URL only if it matches the privacy allowlist."""
     cleaned = (url or "").strip()
@@ -186,7 +207,7 @@ def research_online(query: str, *, fetch_url: str | None = None) -> dict[str, An
         query,
         flags=re.IGNORECASE,
     )
-    simplified = _WS.sub(" ", simplified).strip()
+    simplified = _WS.sub(" ", simplified.replace("?", " ")).strip()
     if simplified and simplified.casefold() != query.casefold():
         queries.append(simplified)
 
@@ -240,20 +261,31 @@ def research_online(query: str, *, fetch_url: str | None = None) -> dict[str, An
                 citations.append({"title": ddg.get("heading") or "DuckDuckGo", "url": ddg["abstract_url"]})
         elif ddg.get("answer"):
             sections.append(f"DuckDuckGo answer: {ddg['answer']}")
+
+    # Full-text search understands questions ("capital of Bahrain" → Manama); OpenSearch only
+    # prefix-matches titles, so it is the fallback.
+    try:
+        wiki = wikipedia_search(simplified or query)
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
+        errors.append(f"wikipedia_search: {exc}")
+        wiki = {}
+    if not wiki.get("results"):
+        for q_try in queries:
+            try:
+                wiki = wikipedia_opensearch(q_try)
+                if wiki.get("results"):
+                    break
+            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
+                errors.append(f"wikipedia: {exc}")
+                wiki = {}
+
+    # DuckDuckGo "related topics" are loose keyword neighbours; use them only when nothing better exists.
+    if ddg and not sections and not wiki.get("results"):
         for rel in ddg.get("related") or []:
             if rel.get("text"):
                 sections.append(rel["text"])
             if rel.get("url"):
                 citations.append({"title": "Related", "url": rel["url"]})
-
-    for q_try in queries:
-        try:
-            wiki = wikipedia_opensearch(q_try)
-            if wiki.get("results"):
-                break
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
-            errors.append(f"wikipedia: {exc}")
-            wiki = {}
 
     for item in wiki.get("results") or []:
         desc = (item.get("description") or "").strip()

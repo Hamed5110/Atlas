@@ -2,16 +2,13 @@
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from airfare_management.api.schemas.report import ReportName
 from airfare_management.application.reporting import collect_report_rows
 from airfare_management.infrastructure.schema import ReportTemplateRow
 
@@ -19,16 +16,13 @@ SEED_DATASETS: tuple[tuple[str, str, str], ...] = (
     ("employee-master", "Employee Master", "employee_master"),
     ("opening-balances", "Opening Balances", "opening_balances"),
     ("entitlements", "Entitlements", "entitlements"),
-    ("ticket-register", "Ticket Register", "ticket_register"),
+    ("ticket-register", "Travel Summary", "ticket_register"),
     ("loan-outstanding", "Loan Outstanding", "loan_outstanding"),
     ("loan-statement", "Loan Statement", "loan_statement"),
     ("liability-projections", "Liability Projections", "liability_projections"),
     ("excess-recovery", "Excess Recovery", "excess_recovery"),
+    ("hcm-attendance", "HCM Attendance", "hcm_attendance"),
 )
-
-
-def builder_root() -> Path:
-    return Path(__file__).resolve().parents[1] / "templates" / "reports" / "builder"
 
 
 def _default_definition(dataset: str, title: str, columns: list[str]) -> dict[str, Any]:
@@ -48,9 +42,7 @@ def _default_definition(dataset: str, title: str, columns: list[str]) -> dict[st
 
 
 def seed_system_templates(session: Session) -> int:
-    """Insert missing system templates and mirror JSON under templates/reports/builder."""
-    root = builder_root()
-    root.mkdir(parents=True, exist_ok=True)
+    """Insert or refresh the system templates; MSSQL report_templates is the only copy."""
     created = 0
     for dataset, title, code in SEED_DATASETS:
         existing = session.scalar(
@@ -61,8 +53,6 @@ def seed_system_templates(session: Session) -> int:
         )
         columns, _ = collect_report_rows(session, dataset)  # type: ignore[arg-type]
         definition = _default_definition(dataset, title, columns)
-        path = root / f"{code}.json"
-        path.write_text(json.dumps(definition, indent=2), encoding="utf-8")
         if existing is not None:
             existing.definition = definition
             existing.title = title
@@ -141,9 +131,6 @@ def create_template(
     )
     session.add(item)
     session.flush()
-    path = builder_root() / f"{code}.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(definition, indent=2), encoding="utf-8")
     return item
 
 
@@ -163,9 +150,6 @@ def update_template(
     item.updated_by = actor
     item.updated_at = datetime.now(UTC)
     item.version += 1
-    path = builder_root() / f"{item.code}.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(definition, indent=2), encoding="utf-8")
     return item
 
 

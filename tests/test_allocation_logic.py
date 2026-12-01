@@ -81,7 +81,8 @@ def test_allocation_engine_rejects_invalid_inputs() -> None:
         )
     zero = settle_excess_ticket(Decimal("10"), Decimal("20"), ExcessSettlementOption.SELF_PAID)
     assert zero.excess_cost == Decimal("0")
-    assert zero.company_payout == Decimal("10")
+    assert zero.company_payout == Decimal("0")
+    assert zero.employee_payable == Decimal("0")
 
 
 def test_allocation_preview_without_excess_and_issue_company_self() -> None:
@@ -142,11 +143,15 @@ def test_allocation_preview_without_excess_and_issue_company_self() -> None:
             "excess_option": "SELF_PAID",
             "origin_code": "KHI",
             "destination_code": "JED",
+            "manager_approval": "HR Manager",
         },
     )
     assert self_paid.status_code == 201
-    assert Decimal(self_paid.json()["company_payout"]) == Decimal(
-        self_paid.json()["final_entitlement_amount"]
+    # Self paid: company pays 0; pot drawn; employee pays shortfall in cash.
+    assert Decimal(self_paid.json()["company_payout"]) == Decimal("0")
+    assert Decimal(self_paid.json()["employee_payable"]) == (
+        Decimal(self_paid.json()["requested_ticket_amount"])
+        - Decimal(self_paid.json()["final_entitlement_amount"])
     )
     unknown = client.post(
         "/v1/allocations/issue",
@@ -233,8 +238,8 @@ def test_atlas_formula_matches_3355_engine() -> None:
 
 
 def test_scenario_a_previous_ticket_resets_working_days() -> None:
-    """Previous ticket moves 30/360 start; opening excluded in post-ticket window."""
-    result = calculate_allocation_entitlement(
+    """Previous ticket moves 30/360 start; opening stays in the pot until drawn."""
+    common = dict(
         as_of_date=date(2026, 1, 11),
         date_of_joining=date(2020, 1, 1),
         last_ticket_date=date(2026, 1, 1),
@@ -245,13 +250,22 @@ def test_scenario_a_previous_ticket_resets_working_days() -> None:
         max_entitlement_cap_rate=None,
         policy=CALENDAR,
     )
+    result = calculate_allocation_entitlement(**common)
     assert result.scenario is AllocationScenario.PREVIOUS_TICKET
     assert result.accrual_start == date(2026, 1, 2)
     assert result.accrued_days == Decimal("0.8333")
     assert result.opening_balance_days == Decimal("20")
     assert result.opening_balance_amount == Decimal("50")
+    # Without cycle draws (ytd_spending) the previous ticket settles the opening.
     assert result.final_entitlement_amount == Decimal("2.08")
     assert any("Post-ticket" in n for n in result.policy_notes)
+
+    # Ledger: opening 50 + Jan 1–11 accrual 2.29 − cycle draws.
+    full_draw = calculate_allocation_entitlement(**common, ytd_spending=Decimal("50.21"))
+    assert full_draw.final_entitlement_amount == Decimal("2.08")
+    partial_draw = calculate_allocation_entitlement(**common, ytd_spending=Decimal("20"))
+    assert partial_draw.final_entitlement_amount == Decimal("32.29")
+    assert partial_draw.current_year_remaining == Decimal("2.08")
 
 
 def test_scenario_b_current_year_new_joinee() -> None:
@@ -331,7 +345,7 @@ def test_rate_capping_uses_minimum_of_policy_and_cap() -> None:
 
 
 def test_excess_loan_creates_active_emi_terms() -> None:
-    """LOAN posts principal = excess and EMI = excess / tenure."""
+    """LOAN: Loan KPI = shortfall; employee cash 0; EMI = principal / tenure."""
     settlement = settle_excess_ticket(
         Decimal("100"),
         Decimal("40"),
@@ -342,12 +356,12 @@ def test_excess_loan_creates_active_emi_terms() -> None:
     assert settlement.loan_principal == Decimal("60")
     assert settlement.emi == Decimal("10")
     assert settlement.loan_status == "Active"
-    assert settlement.company_payout == Decimal("40")
-    assert settlement.employee_payable == Decimal("60")
+    assert settlement.company_payout == Decimal("0")
+    assert settlement.employee_payable == Decimal("0")
 
 
 def test_excess_company_paid_and_self_paid_routes() -> None:
-    """COMPANY_PAID zeros employee payable; SELF_PAID pays only the entitlement."""
+    """COMPANY_PAID zeros employee payable; SELF_PAID company 0, employee = shortfall."""
     company = settle_excess_ticket(
         Decimal("100"), Decimal("40"), ExcessSettlementOption.COMPANY_PAID
     )
@@ -358,7 +372,8 @@ def test_excess_company_paid_and_self_paid_routes() -> None:
         Decimal("100"), Decimal("40"), ExcessSettlementOption.SELF_PAID
     )
     assert self_paid.employee_payable == Decimal("60")
-    assert self_paid.company_payout == Decimal("40")
+    assert self_paid.company_payout == Decimal("0")
+    assert self_paid.excess_cost == Decimal("0")
 
 
 def test_allocation_query_handler_combines_hierarchy_and_settlement() -> None:
@@ -412,7 +427,13 @@ def _client() -> tuple[TestClient, dict[str, str]]:
     )
     app = create_app(settings)
     token = issue_access_token(uuid4(), {"admin", "hr", "manager", "finance"}, settings)
-    return TestClient(app), {"Authorization": f"Bearer {token}"}
+    client = TestClient(app)
+    headers = {"Authorization": f"Bearer {token}"}
+    seeded = client.put(
+        "/v1/settings", headers=headers, json={"settings": {"entitlement_method": "calendar"}}
+    )
+    assert seeded.status_code == 200, seeded.text
+    return client, headers
 
 
 def test_allocation_preview_api_decimal_math() -> None:
@@ -448,6 +469,8 @@ def test_allocation_preview_api_decimal_math() -> None:
     assert Decimal(body["daily_rate"]) == POLICY_150 / Decimal("60")
     assert Decimal(body["final_entitlement_amount"]) == Decimal("12.00")
     assert Decimal(body["excess_cost"]) == Decimal("88.00")
+    assert Decimal(body["company_payout"]) == Decimal("0")
+    assert Decimal(body["employee_payable"]) == Decimal("0")
     assert Decimal(body["emi"]) == Decimal("14.67")
 
 
@@ -493,12 +516,16 @@ def test_allocation_issue_persists_loan_on_excess() -> None:
             "tenure_months": 6,
             "origin_code": "KHI",
             "destination_code": "DXB",
+            "manager_approval": "HR Manager",
         },
     )
     assert issued.status_code == 201
     body = issued.json()
     assert Decimal(body["final_entitlement_amount"]) == Decimal("42.29")
+    # Make loan: Loan KPI = fare − pot; employee cash 0; company 0.
     assert Decimal(body["excess_cost"]) == Decimal("57.71")
+    assert Decimal(body["company_payout"]) == Decimal("0")
+    assert Decimal(body["employee_payable"]) == Decimal("0")
     assert Decimal(body["emi"]) == Decimal("9.62")
     assert body["loan_id"]
     loans = client.get("/v1/loans", headers=headers).json()
@@ -679,12 +706,15 @@ def test_mssql_allocation_issue_commits_then_cleans_up() -> None:
                 "tenure_months": 6,
                 "origin_code": "KHI",
                 "destination_code": "DXB",
+                "manager_approval": "HR Manager",
             },
         )
         assert issued.status_code == 201, issued.text
         body = issued.json()
         assert Decimal(body["final_entitlement_amount"]) == Decimal("42.29")
         assert Decimal(body["excess_cost"]) == Decimal("57.71")
+        assert Decimal(body["company_payout"]) == Decimal("0")
+        assert Decimal(body["employee_payable"]) == Decimal("0")
         assert body["ticket_id"]
         assert body["loan_id"]
         with sessions() as session:

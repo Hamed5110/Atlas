@@ -6,7 +6,6 @@ recommendations, report_designer_payload. No application code generation.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import secrets
@@ -260,6 +259,208 @@ def _classify(message: str) -> str:
     return build_plan(message).primary_action
 
 
+def _settlement_desk_answer(message: str) -> str | None:
+    """IQ200 grounded desk reply for Settlement / Ticket Cost Net amount.
+
+    Small local models often invent money math; this curated answer is authoritative.
+    """
+    lowered = (message or "").casefold()
+    triggers = (
+        "net amount",
+        "ticket cost",
+        "company pays",
+        "settlement",
+        "payment option",
+        "employee pays",
+        "self paid (full",
+        "entitlement amount",
+        "fully company paid",
+    )
+    if not any(t in lowered for t in triggers):
+        return None
+    # Avoid hijacking unrelated "settlement" loan-EMI questions without ticket context.
+    if "loan" in lowered and "ticket" not in lowered and "net" not in lowered and "cost" not in lowered:
+        if "emi" in lowered or "instal" in lowered:
+            return None
+    return (
+        "### Think\n"
+        "- Operator asked how Ticket Cost **Net amount** links to Allocation Settlement.\n\n"
+        "### Logic\n"
+        "- **Net amount** = Settlement card **Company pays** for the chosen payment option "
+        "(same `settle_excess_ticket` path as Calculate / Issue).\n"
+        "- Ticket amount on reports = Allocation fare (requested), not an old entitlement cap.\n\n"
+        "### Answer\n"
+        "Open **Reports → Ticket Cost**. **Net amount** is the **last column** — that is "
+        "Settlement **Company pays**.\n\n"
+        "Worked example — ticket **BHD 300.000**, available fund **BHD 67.290**:\n"
+        "1. **Self paid (full ticket)** → Net **0.000** (employee cash 300.000; airfare balance kept)\n"
+        "2. **Make loan** → Net **67.290** (loan amount 232.710)\n"
+        "3. **Entitlement amount** → Net **67.290** (company pays the pot only)\n"
+        "4. **Fully company paid** → Net **300.000**\n"
+        "5. **Self paid** → Net **67.290** (employee cash = excess 232.710)\n\n"
+        "For the full Allocation desk on one row, open **Reports → Ticket Standard**.\n\n"
+        "### Next\n"
+        "- Open `/reports/?report=ticket-cost` and refresh\n"
+        "- Or open `/allocation`, change the Settlement payment option, and watch **Company pays**\n"
+    )
+
+
+def _wa_port_desk_answer(message: str) -> str | None:
+    """IQ200 desk: Evolution WhatsApp port (never 5432 Postgres)."""
+    lowered = (message or "").casefold()
+    triggers = (
+        "whatsapp port",
+        "evolution port",
+        "wrong port",
+        "wa port",
+        "5432",
+        "8080",
+        "check ports",
+        "evolution offline",
+        "whatsapp offline",
+        "airfare_evolution_base_url",
+        "server_port",
+    )
+    if not any(t in lowered for t in triggers):
+        if "whatsapp" in lowered and ("port" in lowered or "connect" in lowered or "offline" in lowered):
+            pass
+        else:
+            return None
+    live: dict[str, object] = {}
+    try:
+        from airfare_management.whatsapp.port_ops import check_evolution_ports
+
+        live = check_evolution_ports()
+    except Exception:  # noqa: BLE001
+        live = {}
+    diagnosis = str(live.get("diagnosis") or "")
+    recommended = live.get("recommended_port") or 8080
+    current = (live.get("current") or {}) if isinstance(live.get("current"), dict) else {}
+    cur_port = current.get("port")
+    used = live.get("used_ports") if isinstance(live.get("used_ports"), list) else []
+    used_line = ", ".join(
+        f"{u.get('port')} ({u.get('role')})"
+        for u in used[:5]
+        if isinstance(u, dict)
+    ) or f"official default {recommended}"
+    return (
+        "### Think\n"
+        "- Operator needs the WhatsApp / Evolution HTTP port — not PostgreSQL.\n\n"
+        "### Logic\n"
+        "- Official Evolution ``SERVER_PORT`` default is **8080** "
+        "(docs.evolutionfoundation.com.br).\n"
+        "- **5432** is PostgreSQL for Evolution’s DB only — never ATLAS base URL.\n"
+        f"- Live desk: configured port **{cur_port}**; recommended **{recommended}**.\n"
+        f"- Diagnosis: {diagnosis or 'run Check ports in Settings → WhatsApp'}.\n\n"
+        "### Answer\n"
+        "1. Open **Settings → WhatsApp**.\n"
+        "2. Click **Check ports** — review **Ports used / configured** and listening inventory.\n"
+        f"3. Click **Use recommended ({recommended})** (or Apply **8080**).\n"
+        "4. **Start Evolution** / **Force restart**, then scan QR.\n\n"
+        f"Ports seen in config: {used_line}.\n"
+        "If deps are missing (node_modules / npm), run "
+        "``Repair-Evolution-Dependencies.ps1`` then ``start-evolution.ps1``.\n\n"
+        "### Next\n"
+        "- GET `/v1/admin/wa/port-check` for the full inventory JSON\n"
+        "- Ask Local AI to research Evolution SERVER_PORT if you need citations\n"
+    )
+
+
+def _hr_form_print_desk_answer(message: str) -> str | None:
+    """IQ200 grounded desk for HR Form Builder + print format create/modify.
+
+    Small models invent Frappe/Odoo steps; Atlas uses /hr-forms print_* controls.
+    """
+    lowered = (message or "").casefold()
+    triggers = (
+        "form builder",
+        "hr form",
+        "hr forms",
+        "print format",
+        "printformat",
+        "print zone",
+        "print_zone",
+        "print_include",
+        "new form",
+        "build a form",
+        "build form",
+        "schema builder",
+        "modify print",
+        "change print",
+        "field layout",
+        "letter body",
+    )
+    if not any(t in lowered for t in triggers):
+        # Offer/contract print layout questions without explicit "form builder"
+        if not (
+            ("offer" in lowered or "contract" in lowered or "warning" in lowered)
+            and ("print" in lowered or "layout" in lowered or "letterhead" in lowered)
+            and ("field" in lowered or "zone" in lowered or "format" in lowered or "logo" in lowered)
+        ):
+            return None
+
+    build_ask = any(
+        t in lowered
+        for t in ("new form", "build", "create form", "add form", "seed", "how to make")
+    )
+    modify_ask = any(
+        t in lowered
+        for t in ("modify", "change", "move", "align", "zone", "preset", "adjust", "edit print")
+    )
+
+    answer_core = (
+        "Open **HR Form Schema Builder** (`/hr-forms`).\n\n"
+        "**Kinds already supported:** Offer Letter, Contracts, Warning, Salary Revision, "
+        "Experience, Relieving, Disciplinary, Promotion, Mistake with Fine.\n\n"
+        "**Build / seed a form**\n"
+        "1. Click **Seed defaults** (creates any missing kind — including Offer Letter & Contracts)\n"
+        "2. Select the form in the left list\n"
+        "3. **Add field** — key, label, type (text / textarea / number / date / dropdown…), required\n"
+        "4. Expand the field → set **print zone**, width, align, format — or **Apply preset** "
+        "(e.g. Detail row, Amount right)\n"
+        "5. If the field is **new/custom** (not Letter body): turn on **Print on PDF** "
+        "(`print_include`)\n"
+        "6. **Save schema**\n"
+        "7. Preview on the matching screen (Offer Letters / Contracts / lifecycle letter)\n\n"
+        "**Modify print format (when the user asks)**\n"
+        "1. Open the same form kind in Form Builder\n"
+        "2. Expand the field — do **not** invent a new HTML template for normal layout tweaks\n"
+        "3. Change the right control:\n"
+        "   - Placement → `print_zone` (header | particulars | middle | footer | signatures | hidden)\n"
+        "   - Side-by-side → width `half` / `third` / `quarter`\n"
+        "   - Money → align **right** + format **currency**\n"
+        "   - Hide from PDF → zone **hidden** (or clear Print on PDF for extras)\n"
+        "4. **Save schema** → re-**Preview** / Issue PDF\n\n"
+        "**Rules that keep print honest**\n"
+        "- Template-bound (Letter body) fields already print in the Jinja letter — "
+        "extras need `print_include`\n"
+        "- Soft-delete never hard-drops keys; orphan tokens print empty\n"
+        "- **Company logo / CR** → Settings → Companies (letterhead), not Form Builder\n"
+    )
+    if build_ask and not modify_ask:
+        focus = "Focus: **create/seed** the schema first, then set print layout before Preview.\n\n"
+    elif modify_ask and not build_ask:
+        focus = "Focus: **adjust print_*** on the existing field, Save, then re-Preview — no new template file.\n\n"
+    else:
+        focus = ""
+
+    return (
+        "### Think\n"
+        "- Operator asked how to build or change an HR form print format in Atlas.\n\n"
+        "### Logic\n"
+        "- Print layout lives in `hr_form_definitions.fields` (`print_zone`, width, align, "
+        "format, `print_include`, presets) — not in a separate Frappe Print Format designer.\n"
+        "- Offer/Contract Focus body is fixed Jinja; Form Builder extras append in "
+        "middle/footer/signatures.\n\n"
+        "### Answer\n"
+        f"{focus}{answer_core}"
+        "### Next\n"
+        "- Open `/hr-forms` → Seed defaults if Offer Letter / Contracts missing\n"
+        "- Change one field’s print zone → Save → Preview the document\n"
+        "- Logo wrong? Settings → Companies → upload logo / set CR\n"
+    )
+
+
 def _maybe_llm_polish(
     user_message: str,
     tool_context: dict[str, Any],
@@ -307,6 +508,14 @@ def _maybe_llm_polish(
             tools.append(provider)
             reply = str(result["reply"]).strip()
             if len(reply) < 80 or "### Answer" not in reply and "### Think" not in reply:
+                return fallback_reply
+            # Small local models sometimes say UNKNOWN even when facts are present —
+            # keep the grounded desk answer instead of a hollow refusal.
+            facts_blob = str(compact.get("facts") or "")
+            if (
+                len(facts_blob) > 120
+                and re.search(r"###\s*Answer\s*\n+\s*UNKNOWN\b", reply, re.IGNORECASE)
+            ):
                 return fallback_reply
             return reply
     except Exception:  # noqa: BLE001
@@ -549,6 +758,42 @@ def _run_agent_body(
         intent = "diagnose"
     tools: list[str] = ["planner"]
 
+    # Grounded desks before small-model polish (money + HR printformat).
+    if not apply_fix and intent not in {
+        "unsafe",
+        "unsafe_bulk_fix",
+        "refuse",
+        "diagnose",
+        "apply_repair",
+        "schema",
+    }:
+        desk = _settlement_desk_answer(message)
+        desk_name = "settlement_net_amount"
+        if not desk:
+            desk = _wa_port_desk_answer(message)
+            desk_name = "wa_evolution_port"
+        if not desk:
+            desk = _hr_form_print_desk_answer(message)
+            desk_name = "hr_form_printformat"
+        if desk:
+            tools.extend(["knowledge_brain", desk_name])
+            _audit(
+                session,
+                prompt=message,
+                intent="product",
+                summary=desk[:2000],
+                actor=actor,
+                details={"plan": plan_dict, "desk": desk_name},
+            )
+            return AgentResponse(
+                intent="product",
+                outcome="ok",
+                reply=desk,
+                confidence_score=0.99,
+                tools_used=tools,
+                plan=plan_dict,
+            )
+
     # Explicit apply path
     if apply_token and confirm:
         try:
@@ -730,14 +975,27 @@ def _run_agent_body(
                 "joining date",
                 "joining-date",
                 "no year end",
+                "rolling",
+                "60 days",
+                "60-day",
+                "maximum balance",
+                "max balance",
+                "carry over",
+                "carry forward",
+                "unused days",
+                "expire",
+                "go-live",
+                "go live",
             )
         ):
             fact_lines.insert(
                 0,
-                "- **Airfare entitlement cycle**: Default is **calendar** (1 Jan–31 Dec). "
-                "Tickets in the year reset accrual (post-ticket window) — e.g. a 01 Jan ticket "
-                "is seen on a Sep calculate. Optional **joining_date** uses hire anniversary "
-                "(tickets before that anniversary are ignored). No fiscal year-end wipe. "
+                "- **Airfare entitlement method**: live method is **Rolling** (since 4 Nov 2026): "
+                "one continuous balance capped at **60 days** (Settings > Maximum balance), "
+                "earning 2.5 days per 30 days of service, no 1 January wipe, unused days never "
+                "expire. A ticket uses what it needs; the leftover is kept and earning restarts "
+                "the day after the travel date. One day = Maximum payout / 60 (BHD 2.50 at 150). "
+                "Calendar (1 Jan-31 Dec or joining anniversary) stays selectable in Settings. "
                 "Use **Rates** (`/rates`) + **Allocation** (`/allocation`). "
                 "Old period-end endpoints return 410 Gone.",
             )
@@ -747,6 +1005,41 @@ def _run_agent_body(
                 "- **Airfare / entitlement rate**: Open `/rates` → New/Edit rate (BHD) with effective dates. "
                 "Allocation Calculate uses the active rate for the travel date. "
                 "MSSQL `entitlement_rates`.",
+            )
+        if any(
+            t in lowered
+            for t in ("allocation", "calculate entitlement", "issue ticket", "settle excess")
+        ):
+            fact_lines.insert(
+                0,
+                "- **Airfare Allocation easy path**: Open `/allocation` → pick employee → "
+                "**Calculate** entitlement (POST /v1/allocations/preview) → "
+                "if ticket > entitlement, choose excess settlement "
+                "(Self paid / Company paid / Make loan / Entitlement amount) → "
+                "**Save ticket** or **Issue & WhatsApp**. Saved amounts are source of truth. "
+                "Tables `tickets`, `entitlement_rates`.",
+            )
+        if any(
+            t in lowered
+            for t in (
+                "net amount",
+                "ticket cost",
+                "company pays",
+                "settlement",
+                "payment option",
+                "ticket standard",
+                "employee pays",
+            )
+        ):
+            fact_lines.insert(
+                0,
+                "- **Settlement → Ticket Cost Net amount**: On Allocation Settlement, "
+                "**Company pays** is the desk answer. Reports → **Ticket Cost** puts that value "
+                "in **Net amount** (last column). Example ticket 300.000 / fund 67.290: "
+                "Self paid (full ticket) Net 0; Make loan Net 67.290 (loan = excess); "
+                "Entitlement amount Net 67.290; Fully company paid Net 300.000; "
+                "Self paid Net 67.290 (employee cash = excess). "
+                "Ticket amount = Allocation fare. Open `/reports/?report=ticket-cost`.",
             )
         if any(t in lowered for t in ("ess", "self-service", "self service", "employee request")):
             fact_lines.insert(
@@ -767,6 +1060,7 @@ def _run_agent_body(
                 "- **Finance Ledger easy path**: Open `/finance` → Seed COA if needed → Backfill → "
                 "confirm Trial balance balanced → Export Excel or PDF. Currency BHD.",
             )
+        web: dict[str, Any] | None = None
         if want_everything:
             facts = (
                 "Modules:\n"
@@ -777,7 +1071,12 @@ def _run_agent_body(
                 + ("\n".join(fact_lines) or "- (none)")
             )
         else:
+            from airfare_management.ai_agent.grounded import web_facts, web_fallback
+
             facts = "\n".join(fact_lines) or (knowledge.get("answer_context") or "UNKNOWN — no local facts.")
+            web = web_fallback(session, message, hit_rows, actor=actor, tools=tools)
+            if web_facts(web):
+                facts = f"{facts}\n\n{web_facts(web)}"
 
         next_bits = (
             "- Open `/rates` to view/edit entitlement rates\n"
@@ -822,6 +1121,7 @@ def _run_agent_body(
             learning={"brain": stats, "llm": llm, "focused": not want_everything},
             knowledge={**knowledge, **stats},
             plan=plan_dict,
+            research=web,
         )
 
     if intent == "schema":
@@ -1334,18 +1634,20 @@ def _run_agent_body(
         knowledge = brain_recall(message, session=session, limit=6)
         if knowledge.get("hits"):
             tools.append("knowledge_brain")
+        facts_blob = str(knowledge.get("answer_context") or "")
         fallback = capability_reply(product_hits)
-        if knowledge.get("answer_context"):
-            fallback += "\n\n**Local recall:**\n" + str(knowledge.get("answer_context"))
+        if facts_blob:
+            fallback += "\n\n**Local recall:**\n" + facts_blob
         reply = _maybe_llm_polish(
             message,
             {
+                "facts": facts_blob or fallback,
+                "question": message,
                 "mode": "support",
                 "product_capabilities": [
                     {"id": c.get("id"), "summary": c.get("summary"), "apis": c.get("apis")}
                     for c in product_hits
                 ],
-                "answer_context": knowledge.get("answer_context"),
                 "plan": plan_dict,
             },
             fallback,
@@ -1367,6 +1669,8 @@ def _run_agent_body(
     from airfare_management.ai_agent.knowledge_brain import recall as brain_recall
     from airfare_management.ai_agent.local_llm import SUPPORT_SYSTEM_PROMPT
 
+    from airfare_management.ai_agent.grounded import web_facts, web_fallback
+
     knowledge = brain_recall(message, session=session, limit=5)
     if knowledge.get("hits"):
         tools.append("knowledge_brain")
@@ -1374,6 +1678,9 @@ def _run_agent_body(
         f"- **{h.get('title')}**: {str(h.get('text') or '')[:350]}"
         for h in (knowledge.get("hits") or [])[:4]
     ]
+    web = web_fallback(session, message, knowledge.get("hits") or [], actor=actor, tools=tools)
+    if web_facts(web):
+        hit_bits.append(web_facts(web))
     facts = "\n".join(hit_bits) or "UNKNOWN — try: Teach me everything / Run diagnostics"
     fallback = (
         f"### Think\n- Operator asked: {message}\n\n"
@@ -1398,6 +1705,7 @@ def _run_agent_body(
         tools_used=tools,
         knowledge=knowledge,
         plan=plan_dict,
+        research=web,
     )
 
 

@@ -64,10 +64,10 @@ def main() -> int:
             print("ERR", msg[:48], type(exc).__name__, exc)
 
     print("\n=== in-process run_agent (for traceback) ===")
-    from airfare_management.infrastructure.db import SessionLocal
     from airfare_management.ai_agent.smart_agent import run_agent
+    from airfare_management.infrastructure.database import create_session_factory
 
-    session = SessionLocal()
+    session = create_session_factory(s)()
     try:
         for msg in ("What can you do?", "Run diagnostics", "Teach me everything"):
             try:

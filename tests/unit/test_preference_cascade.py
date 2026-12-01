@@ -115,3 +115,59 @@ def test_locked_global_preference_blocks_user_override(
     )
     effective = client.get("/v1/preferences/effective", headers=headers).json()
     assert effective["theme"] == "light"
+
+
+def test_self_service_theme_overrides_company_default_and_resets(
+    client: TestClient, admin_headers: dict[str, str]
+) -> None:
+    headers = admin_headers
+    client.put(
+        "/v1/preferences",
+        headers=headers,
+        json={"scope_type": "global", "scope_id": "", "preference_key": "ui.theme", "value": "graphite"},
+    )
+    mine = client.put(
+        "/v1/preferences/me", headers=headers, json={"preference_key": "ui.theme", "value": "ocean-teal"}
+    )
+    assert mine.status_code == 200
+    assert client.get("/v1/preferences/effective", headers=headers).json()["ui.theme"] == "ocean-teal"
+
+    reset = client.put("/v1/preferences/me", headers=headers, json={"preference_key": "ui.theme", "value": None})
+    assert reset.status_code == 200
+    assert client.get("/v1/preferences/effective", headers=headers).json()["ui.theme"] == "graphite"
+    for theme_id in ("honey-cream", "lavender-lime"):
+        saved = client.put(
+            "/v1/preferences/me",
+            headers=headers,
+            json={"preference_key": "ui.theme", "value": theme_id},
+        )
+        assert saved.status_code == 200
+        effective = client.get("/v1/preferences/effective", headers=headers).json()
+        assert effective["ui.theme"] == theme_id
+
+
+def test_self_service_preference_rejects_other_keys_and_bad_values(
+    client: TestClient, admin_headers: dict[str, str]
+) -> None:
+    other_key = client.put(
+        "/v1/preferences/me", headers=admin_headers, json={"preference_key": "airfare_rate", "value": "999"}
+    )
+    assert other_key.status_code == 422
+    bad_value = client.put(
+        "/v1/preferences/me", headers=admin_headers, json={"preference_key": "ui.theme", "value": "<script>"}
+    )
+    assert bad_value.status_code == 422
+    assert client.put("/v1/preferences/me", json={"preference_key": "ui.theme", "value": "graphite"}).status_code in {401, 403}
+
+
+def test_language_is_saved_to_the_profile_in_the_database(
+    client: TestClient, admin_headers: dict[str, str]
+) -> None:
+    saved = client.put("/v1/preferences/me", headers=admin_headers, json={"preference_key": "ui.locale", "value": "ar"})
+    assert saved.status_code == 200
+    assert client.get("/v1/preferences/effective", headers=admin_headers).json()["ui.locale"] == "ar"
+    for bad in ("fr", "ar-SA", "<script>"):
+        rejected = client.put(
+            "/v1/preferences/me", headers=admin_headers, json={"preference_key": "ui.locale", "value": bad}
+        )
+        assert rejected.status_code == 422, bad

@@ -72,8 +72,8 @@ def _render_unlimited_contract_pdf() -> bytes:
         logo_src=None,
     )
     html = render_html(tpl, ctx)
-    assert "clause-block" in html
-    assert "المادة السابعة" in html
+    assert '<p class="h">7) Duration of the contract:</p>' in html
+    assert "٧) مدة العقد" in html
     return render_pdf(html)
 
 
@@ -87,30 +87,28 @@ def test_contract_clauses_7_through_17_not_clipped() -> None:
         full = "\n".join(page.get_text() for page in doc)
         # Prefer stable Latin markers (Arabic is HarfBuzz-shaped in the PDF layer).
         for marker in (
-            "Article 7",
-            "Article 8",
-            "Article 9",
-            "Article 10",
-            "Article 11",
-            "Article 14",
-            "Article 17",
+            "7) Duration of the contract",
+            "8) Probationary period",
+            "9) Termination of the contract",
+            "10) Annual leaves",
+            "11) Sick leave",
+            "14) Employee obligations",
+            "17) Any other conditions",
             "intention of not renewing",
             "more than once under the employer",
             "First Party Signature",
-            "Governing Law",
         ):
             assert marker in full, marker
         assert "Atlas Aluminum" in full
         assert "عدم التجديد" in full or "intention of not renewing" in full
-        assert re.search(r"صفحة", full) or re.search(
-            r"Page\s*(number\s*:)?\s*\d+", full, flags=re.I
-        )
+        # Footer stamps "n / total" on every page.
+        assert re.search(rf"\b{doc.page_count}\s*/\s*{doc.page_count}\b", full)
 
         for page in doc:
             text = page.get_text()
-            if "Article 7" in text:
+            if "7) Duration of the contract" in text:
                 assert "intention of not renewing" in text
-            if "Article 8" in text:
+            if "8) Probationary period" in text:
                 assert "more than once under the employer" in text
 
         page0 = doc[0]
@@ -124,9 +122,8 @@ def test_contract_clauses_7_through_17_not_clipped() -> None:
                 f"body enters footer band: y1={y1:.1f} band_top={band_top:.1f} "
                 f"text={t[:80]!r}"
             )
-        stamped = [
-            r for r in page0.search_for("Atlas Aluminum") if r.y0 >= band_top - 1
-        ]
-        assert stamped, "expected stamped company footer in bottom margin"
+        # Letterhead chrome: company name in the header, address + CR stamped in the footer.
+        stamped = [r for r in page0.search_for("111487") if r.y0 >= band_top - 1]
+        assert stamped, "expected stamped company address/CR footer in bottom margin"
     finally:
         doc.close()

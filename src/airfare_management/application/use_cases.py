@@ -9,7 +9,7 @@ from uuid import UUID
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
-from airfare_management.domain.services import build_amortization_schedule
+from airfare_management.application.loan_terms import fallback_plan
 from airfare_management.infrastructure.database import EmployeeRow
 from airfare_management.infrastructure.repositories import LoanRepository
 from airfare_management.infrastructure.schema import (
@@ -48,7 +48,11 @@ def post_loan_payment_with_schedule(
     paid_on: date,
     reference: str,
 ) -> LoanPaymentRow:
-    """Record a payment, update outstanding, and rebuild the EMI schedule."""
+    """Record a payment and reduce outstanding; the EMI plan is kept.
+
+    Payments are applied against the existing plan when it is shown, so the EMI
+    amount and due dates stay as agreed. Only a loan without a plan gets one here.
+    """
     payment = LoanPaymentRow(
         loan_id=loan.id,
         amount=amount,
@@ -61,16 +65,9 @@ def post_loan_payment_with_schedule(
     if loan.outstanding == 0:
         loan.status = "settled"
     session.flush()
-    if loan.status != "settled" and loan.outstanding > 0:
-        LoanRepository(session).replace_schedule(
-            loan.id,
-            build_amortization_schedule(
-                loan.outstanding,
-                loan.annual_rate,
-                loan.installments,
-                loan.first_due_date,
-            ),
-        )
+    repo = LoanRepository(session)
+    if loan.status != "settled" and loan.outstanding > 0 and not repo.schedule(loan.id):
+        repo.replace_schedule(loan.id, fallback_plan(loan, loan.outstanding))
     return payment
 
 
@@ -79,11 +76,6 @@ def recalculate_loan_schedule(session: Session, loan_id: str | UUID) -> int:
     loan = session.get(LoanRow, str(loan_id))
     if loan is None or loan.deleted_at is not None:
         return 0
-    schedule = build_amortization_schedule(
-        loan.outstanding,
-        loan.annual_rate,
-        loan.installments,
-        loan.first_due_date,
-    )
+    schedule = fallback_plan(loan, loan.outstanding)
     LoanRepository(session).replace_schedule(loan.id, schedule)
     return len(schedule)

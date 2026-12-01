@@ -207,23 +207,30 @@ BEGIN
       AND ob.deleted_at IS NULL
     ORDER BY ob.created_at DESC;
 
+    -- Same draw statuses as Allocation / Python report (approved + paid).
     SELECT TOP (1) @PrevTicket = t.travel_date
     FROM dbo.tickets t
     WHERE t.employee_id = @EmployeeId
       AND t.deleted_at IS NULL
-      AND t.status IN (N'approved', N'paid', N'issued')
+      AND t.status IN (N'approved', N'paid')
       AND t.travel_date IS NOT NULL
       AND t.travel_date <= @AsOfDate
       AND YEAR(t.travel_date) = YEAR(@AsOfDate)
+      AND t.entitlement > 0
     ORDER BY t.travel_date DESC;
 
-    SELECT @Spending = ISNULL(SUM(t.company_paid), 0)
+    -- YTD spending = entitlement drawn (not company_paid) — Allocation parity.
+    SELECT @Spending = ISNULL(SUM(t.entitlement), 0)
     FROM dbo.tickets t
     WHERE t.employee_id = @EmployeeId
       AND t.deleted_at IS NULL
-      AND t.status IN (N'approved', N'paid', N'issued')
+      AND t.status IN (N'approved', N'paid')
       AND t.travel_date IS NOT NULL
-      AND YEAR(t.travel_date) = YEAR(@AsOfDate);
+      AND t.travel_date <= @AsOfDate
+      AND YEAR(t.travel_date) = YEAR(@AsOfDate)
+      AND ISNULL(t.excess_handling, N'') NOT IN (
+            N'employee_full', N'SELF_PAID_FULL', N'EMPLOYEE_FULL', N'COMPANY_PAID'
+          );
 
     IF EXISTS (SELECT 1 FROM sys.tables WHERE name = N'preferences')
     BEGIN

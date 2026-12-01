@@ -206,3 +206,32 @@ def test_llm_status_shape():
     assert "anythingllm" in status["openai_compat"]["examples"]
     assert "metrics_to_track" in status
     assert "inference_latency_ms" in status["metrics_to_track"]
+
+
+def test_deepseek_fallback_tries_each_legacy_model_once_and_stops():
+    import urllib.error
+
+    tried: list[str] = []
+
+    def fail(req, timeout=None):
+        tried.append(json.loads(req.data)["model"])
+        raise urllib.error.URLError("down")
+
+    with patch("urllib.request.urlopen", side_effect=fail):
+        out = llm.synthesize_deepseek(user_message="hi", tool_context={}, api_key="sk", model="deepseek-v4-flash")
+    assert out["ok"] is False
+    assert tried == ["deepseek-v4-flash", "deepseek-chat", "deepseek-reasoner"]
+
+
+def test_deepseek_bad_key_is_not_retried():
+    import urllib.error
+
+    tried: list[str] = []
+
+    def denied(req, timeout=None):
+        tried.append(json.loads(req.data)["model"])
+        raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, None)
+
+    with patch("urllib.request.urlopen", side_effect=denied):
+        out = llm.synthesize_deepseek(user_message="hi", tool_context={}, api_key="bad", model="deepseek-v4-flash")
+    assert out["ok"] is False and tried == ["deepseek-v4-flash"]

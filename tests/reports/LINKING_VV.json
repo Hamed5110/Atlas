@@ -1,0 +1,100 @@
+{
+  "verdict": "GREEN",
+  "checks": [
+    {
+      "name": "slash-redirect-dashboard",
+      "ok": true,
+      "detail": "HTTP 307 loc=/dashboard/"
+    },
+    {
+      "name": "slash-target-dashboard",
+      "ok": true,
+      "detail": "/dashboard/"
+    },
+    {
+      "name": "slash-redirect-employees",
+      "ok": true,
+      "detail": "HTTP 307 loc=/employees/"
+    },
+    {
+      "name": "slash-target-employees",
+      "ok": true,
+      "detail": "/employees/"
+    },
+    {
+      "name": "slash-redirect-reports",
+      "ok": true,
+      "detail": "HTTP 307 loc=/reports/"
+    },
+    {
+      "name": "slash-target-reports",
+      "ok": true,
+      "detail": "/reports/"
+    },
+    {
+      "name": "slash-redirect-finance",
+      "ok": true,
+      "detail": "HTTP 307 loc=/finance/"
+    },
+    {
+      "name": "slash-target-finance",
+      "ok": true,
+      "detail": "/finance/"
+    },
+    {
+      "name": "auth",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "api-ledger",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "api-ledger-report",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "api-accounts",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "api-accounts",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "ui-login",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "ui-dashboard",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "ui-finance",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "ui-reports",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "ui-merge-files-gone",
+      "ok": true,
+      "detail": "HTTP 404"
+    },
+    {
+      "name": "api-merge-dedupe-gone",
+      "ok": true,
+      "detail": "HTTP 404"
+    }
+  ]
+}

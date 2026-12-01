@@ -1,0 +1,1019 @@
+{
+  "mode": "all-reports-live-probe",
+  "base": "http://127.0.0.1:3389",
+  "started": "2026-09-20T13:49:42.663621+00:00",
+  "pass": 202,
+  "fail": 0,
+  "checks": [
+    {
+      "name": "auth-login",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "detail-employee-master",
+      "ok": true,
+      "detail": "HTTP 200 rows=216 cols=7"
+    },
+    {
+      "name": "data-employee-master",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "xlsx-employee-master",
+      "ok": true,
+      "detail": "HTTP 200 bytes=14630"
+    },
+    {
+      "name": "pdf-employee-master",
+      "ok": true,
+      "detail": "HTTP 200 bytes=29086"
+    },
+    {
+      "name": "detail-opening-balances",
+      "ok": true,
+      "detail": "HTTP 200 rows=10 cols=7"
+    },
+    {
+      "name": "data-opening-balances",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "xlsx-opening-balances",
+      "ok": true,
+      "detail": "HTTP 200 bytes=5606"
+    },
+    {
+      "name": "pdf-opening-balances",
+      "ok": true,
+      "detail": "HTTP 200 bytes=3016"
+    },
+    {
+      "name": "detail-entitlements",
+      "ok": true,
+      "detail": "HTTP 200 rows=1 cols=6"
+    },
+    {
+      "name": "data-entitlements",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "xlsx-entitlements",
+      "ok": true,
+      "detail": "HTTP 200 bytes=5159"
+    },
+    {
+      "name": "pdf-entitlements",
+      "ok": true,
+      "detail": "HTTP 200 bytes=2215"
+    },
+    {
+      "name": "detail-entitlement-balance-summary",
+      "ok": true,
+      "detail": "HTTP 200 rows=10 cols=7"
+    },
+    {
+      "name": "data-entitlement-balance-summary",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "xlsx-entitlement-balance-summary",
+      "ok": true,
+      "detail": "HTTP 200 bytes=5619"
+    },
+    {
+      "name": "pdf-entitlement-balance-summary",
+      "ok": true,
+      "detail": "HTTP 200 bytes=3042"
+    },
+    {
+      "name": "detail-ticket-register",
+      "ok": true,
+      "detail": "HTTP 200 rows=39 cols=8"
+    },
+    {
+      "name": "data-ticket-register",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "xlsx-ticket-register",
+      "ok": true,
+      "detail": "HTTP 200 bytes=6685"
+    },
+    {
+      "name": "pdf-ticket-register",
+      "ok": true,
+      "detail": "HTTP 200 bytes=6304"
+    },
+    {
+      "name": "detail-booking-register",
+      "ok": true,
+      "detail": "HTTP 200 rows=39 cols=8"
+    },
+    {
+      "name": "data-booking-register",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "xlsx-booking-register",
+      "ok": true,
+      "detail": "HTTP 200 bytes=6685"
+    },
+    {
+      "name": "pdf-booking-register",
+      "ok": true,
+      "detail": "HTTP 200 bytes=6317"
+    },
+    {
+      "name": "detail-loan-outstanding",
+      "ok": true,
+      "detail": "HTTP 200 rows=18 cols=6"
+    },
+    {
+      "name": "data-loan-outstanding",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "xlsx-loan-outstanding",
+      "ok": true,
+      "detail": "HTTP 200 bytes=5709"
+    },
+    {
+      "name": "pdf-loan-outstanding",
+      "ok": true,
+      "detail": "HTTP 200 bytes=3301"
+    },
+    {
+      "name": "detail-loan-statement",
+      "ok": true,
+      "detail": "HTTP 200 rows=91 cols=12"
+    },
+    {
+      "name": "data-loan-statement",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "xlsx-loan-statement",
+      "ok": true,
+      "detail": "HTTP 200 bytes=10205"
+    },
+    {
+      "name": "pdf-loan-statement",
+      "ok": true,
+      "detail": "HTTP 200 bytes=28459"
+    },
+    {
+      "name": "detail-loan-recovery-ledger",
+      "ok": true,
+      "detail": "HTTP 200 rows=91 cols=12"
+    },
+    {
+      "name": "data-loan-recovery-ledger",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "xlsx-loan-recovery-ledger",
+      "ok": true,
+      "detail": "HTTP 200 bytes=10211"
+    },
+    {
+      "name": "pdf-loan-recovery-ledger",
+      "ok": true,
+      "detail": "HTTP 200 bytes=28634"
+    },
+    {
+      "name": "commission-details-kpi-present",
+      "ok": true,
+      "detail": "kpi={'total_amount': '753.0000', 'entries': 6, 'vouchers': 2, 'employees': 6}"
+    },
+    {
+      "name": "detail-commission-details",
+      "ok": true,
+      "detail": "HTTP 200 rows=6 cols=11"
+    },
+    {
+      "name": "data-commission-details",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "xlsx-commission-details",
+      "ok": true,
+      "detail": "HTTP 200 bytes=5647"
+    },
+    {
+      "name": "pdf-commission-details",
+      "ok": true,
+      "detail": "HTTP 200 bytes=3066"
+    },
+    {
+      "name": "commission-summary-kpi-present",
+      "ok": true,
+      "detail": "kpi={'total_amount': '753.0000', 'entries': 6, 'vouchers': 2, 'employees': 6}"
+    },
+    {
+      "name": "detail-commission-summary",
+      "ok": true,
+      "detail": "HTTP 200 rows=6 cols=7"
+    },
+    {
+      "name": "data-commission-summary",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "xlsx-commission-summary",
+      "ok": true,
+      "detail": "HTTP 200 bytes=5555"
+    },
+    {
+      "name": "pdf-commission-summary",
+      "ok": true,
+      "detail": "HTTP 200 bytes=2912"
+    },
+    {
+      "name": "commission-bi-kpi-present",
+      "ok": true,
+      "detail": "kpi={'total_amount': '753.0000', 'entries': 6, 'vouchers': 2, 'employees': 6}"
+    },
+    {
+      "name": "detail-commission-bi",
+      "ok": true,
+      "detail": "HTTP 200 rows=6 cols=9"
+    },
+    {
+      "name": "data-commission-bi",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "xlsx-commission-bi",
+      "ok": true,
+      "detail": "HTTP 200 bytes=5698"
+    },
+    {
+      "name": "pdf-commission-bi",
+      "ok": true,
+      "detail": "HTTP 200 bytes=3211"
+    },
+    {
+      "name": "detail-liability-projections",
+      "ok": true,
+      "detail": "HTTP 200 rows=18 cols=8"
+    },
+    {
+      "name": "data-liability-projections",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "xlsx-liability-projections",
+      "ok": true,
+      "detail": "HTTP 200 bytes=5950"
+    },
+    {
+      "name": "pdf-liability-projections",
+      "ok": true,
+      "detail": "HTTP 200 bytes=3740"
+    },
+    {
+      "name": "detail-excess-recovery",
+      "ok": true,
+      "detail": "HTTP 200 rows=1 cols=7"
+    },
+    {
+      "name": "data-excess-recovery",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "xlsx-excess-recovery",
+      "ok": true,
+      "detail": "HTTP 200 bytes=5205"
+    },
+    {
+      "name": "pdf-excess-recovery",
+      "ok": true,
+      "detail": "HTTP 200 bytes=2297"
+    },
+    {
+      "name": "detail-airfare-payable",
+      "ok": true,
+      "detail": "HTTP 200 rows=216 cols=24"
+    },
+    {
+      "name": "data-airfare-payable",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "xlsx-airfare-payable",
+      "ok": true,
+      "detail": "HTTP 200 bytes=27501"
+    },
+    {
+      "name": "pdf-airfare-payable",
+      "ok": true,
+      "detail": "HTTP 200 bytes=113283"
+    },
+    {
+      "name": "detail-airfare-payable-summary",
+      "ok": true,
+      "detail": "HTTP 200 rows=216 cols=6"
+    },
+    {
+      "name": "data-airfare-payable-summary",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "xlsx-airfare-payable-summary",
+      "ok": true,
+      "detail": "HTTP 200 bytes=14059"
+    },
+    {
+      "name": "pdf-airfare-payable-summary",
+      "ok": true,
+      "detail": "HTTP 200 bytes=32679"
+    },
+    {
+      "name": "detail-airfare-payable-exceptions",
+      "ok": true,
+      "detail": "HTTP 200 rows=20 cols=24"
+    },
+    {
+      "name": "data-airfare-payable-exceptions",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "xlsx-airfare-payable-exceptions",
+      "ok": true,
+      "detail": "HTTP 200 bytes=7994"
+    },
+    {
+      "name": "pdf-airfare-payable-exceptions",
+      "ok": true,
+      "detail": "HTTP 200 bytes=14193"
+    },
+    {
+      "name": "detail-hcm-attendance",
+      "ok": true,
+      "detail": "HTTP 200 rows=216 cols=12"
+    },
+    {
+      "name": "data-hcm-attendance",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "xlsx-hcm-attendance",
+      "ok": true,
+      "detail": "HTTP 200 bytes=18890"
+    },
+    {
+      "name": "pdf-hcm-attendance",
+      "ok": true,
+      "detail": "HTTP 200 bytes=52274"
+    },
+    {
+      "name": "detail-tt-latecomers",
+      "ok": true,
+      "detail": "HTTP 200 rows=1 cols=12"
+    },
+    {
+      "name": "data-tt-latecomers",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "xlsx-tt-latecomers",
+      "ok": true,
+      "detail": "HTTP 200 bytes=5360"
+    },
+    {
+      "name": "pdf-tt-latecomers",
+      "ok": true,
+      "detail": "HTTP 200 bytes=2595"
+    },
+    {
+      "name": "detail-tt-absences",
+      "ok": true,
+      "detail": "HTTP 200 rows=67 cols=12"
+    },
+    {
+      "name": "data-tt-absences",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "xlsx-tt-absences",
+      "ok": true,
+      "detail": "HTTP 200 bytes=9486"
+    },
+    {
+      "name": "pdf-tt-absences",
+      "ok": true,
+      "detail": "HTTP 200 bytes=16496"
+    },
+    {
+      "name": "detail-tt-missing-punch",
+      "ok": true,
+      "detail": "HTTP 200 rows=143 cols=12"
+    },
+    {
+      "name": "data-tt-missing-punch",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "xlsx-tt-missing-punch",
+      "ok": true,
+      "detail": "HTTP 200 bytes=14444"
+    },
+    {
+      "name": "pdf-tt-missing-punch",
+      "ok": true,
+      "detail": "HTTP 200 bytes=35683"
+    },
+    {
+      "name": "detail-tt-employee-summary",
+      "ok": true,
+      "detail": "HTTP 200 rows=216 cols=11"
+    },
+    {
+      "name": "data-tt-employee-summary",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "xlsx-tt-employee-summary",
+      "ok": true,
+      "detail": "HTTP 200 bytes=15839"
+    },
+    {
+      "name": "pdf-tt-employee-summary",
+      "ok": true,
+      "detail": "HTTP 200 bytes=40626"
+    },
+    {
+      "name": "detail-tt-department-summary",
+      "ok": true,
+      "detail": "HTTP 200 rows=9 cols=8"
+    },
+    {
+      "name": "data-tt-department-summary",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "xlsx-tt-department-summary",
+      "ok": true,
+      "detail": "HTTP 200 bytes=5563"
+    },
+    {
+      "name": "pdf-tt-department-summary",
+      "ok": true,
+      "detail": "HTTP 200 bytes=3069"
+    },
+    {
+      "name": "commissions-meta",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "commission-details-multi-statuses",
+      "ok": true,
+      "detail": "statuses=['draft', 'approved'] entries=6 of 6"
+    },
+    {
+      "name": "commission-details-or-within-status",
+      "ok": true,
+      "detail": "OR semantics: multi=6 == sum(singles)=6"
+    },
+    {
+      "name": "commission-details-multi-departments",
+      "ok": true,
+      "detail": "departments=['Atlas Aluminum (KSA) Transfer', 'Atlas Transfer 1'] entries=3 of 6"
+    },
+    {
+      "name": "commission-details-and-across",
+      "ok": true,
+      "detail": "AND across: dept+status entries=3 <= dept-only 3"
+    },
+    {
+      "name": "commission-details-multi-employees",
+      "ok": true,
+      "detail": "employee_ids x2 entries=0"
+    },
+    {
+      "name": "commission-details-exports-multi",
+      "ok": true,
+      "detail": "xlsx=200 pdf=200 suffix=?statuses=draft,approved"
+    },
+    {
+      "name": "commission-details-bad-uuid-422",
+      "ok": true,
+      "detail": "HTTP 422"
+    },
+    {
+      "name": "commission-summary-multi-statuses",
+      "ok": true,
+      "detail": "statuses=['draft', 'approved'] entries=6 of 6"
+    },
+    {
+      "name": "commission-summary-or-within-status",
+      "ok": true,
+      "detail": "OR semantics: multi=6 == sum(singles)=6"
+    },
+    {
+      "name": "commission-summary-multi-departments",
+      "ok": true,
+      "detail": "departments=['Atlas Aluminum (KSA) Transfer', 'Atlas Transfer 1'] entries=3 of 6"
+    },
+    {
+      "name": "commission-summary-and-across",
+      "ok": true,
+      "detail": "AND across: dept+status entries=3 <= dept-only 3"
+    },
+    {
+      "name": "commission-summary-multi-employees",
+      "ok": true,
+      "detail": "employee_ids x2 entries=0"
+    },
+    {
+      "name": "commission-summary-exports-multi",
+      "ok": true,
+      "detail": "xlsx=200 pdf=200 suffix=?statuses=draft,approved"
+    },
+    {
+      "name": "commission-summary-bad-uuid-422",
+      "ok": true,
+      "detail": "HTTP 422"
+    },
+    {
+      "name": "commission-bi-multi-statuses",
+      "ok": true,
+      "detail": "statuses=['draft', 'approved'] entries=6 of 6"
+    },
+    {
+      "name": "commission-bi-or-within-status",
+      "ok": true,
+      "detail": "OR semantics: multi=6 == sum(singles)=6"
+    },
+    {
+      "name": "commission-bi-multi-departments",
+      "ok": true,
+      "detail": "departments=['Atlas Aluminum (KSA) Transfer', 'Atlas Transfer 1'] entries=3 of 6"
+    },
+    {
+      "name": "commission-bi-and-across",
+      "ok": true,
+      "detail": "AND across: dept+status entries=3 <= dept-only 3"
+    },
+    {
+      "name": "commission-bi-multi-employees",
+      "ok": true,
+      "detail": "employee_ids x2 entries=0"
+    },
+    {
+      "name": "commission-bi-exports-multi",
+      "ok": true,
+      "detail": "xlsx=200 pdf=200 suffix=?statuses=draft,approved"
+    },
+    {
+      "name": "commission-bi-bad-uuid-422",
+      "ok": true,
+      "detail": "HTTP 422"
+    },
+    {
+      "name": "filtered-detail-employee-master",
+      "ok": true,
+      "detail": "HTTP 200 rows=56 base=216 filters=departments=Atlas+Aluminum+%28KSA%29+Transfer%2CAtlas+Transfer+1&status=active"
+    },
+    {
+      "name": "filtered-exports-employee-master",
+      "ok": true,
+      "detail": "xlsx=200 pdf=200"
+    },
+    {
+      "name": "filtered-detail-opening-balances",
+      "ok": true,
+      "detail": "HTTP 200 rows=1 base=10 filters=year=2026&departments=Atlas+Aluminum+%28KSA%29+Transfer%2CAtlas+Transfer+1"
+    },
+    {
+      "name": "filtered-exports-opening-balances",
+      "ok": true,
+      "detail": "xlsx=200 pdf=200"
+    },
+    {
+      "name": "filtered-detail-entitlements",
+      "ok": true,
+      "detail": "HTTP 200 rows=1 base=1 filters=date_from=2020-01-01&date_to=2030-12-31"
+    },
+    {
+      "name": "filtered-exports-entitlements",
+      "ok": true,
+      "detail": "xlsx=200 pdf=200"
+    },
+    {
+      "name": "filtered-detail-entitlement-balance-summary",
+      "ok": true,
+      "detail": "HTTP 200 rows=10 base=10 filters=year=2026"
+    },
+    {
+      "name": "filtered-exports-entitlement-balance-summary",
+      "ok": true,
+      "detail": "xlsx=200 pdf=200"
+    },
+    {
+      "name": "filtered-detail-ticket-register",
+      "ok": true,
+      "detail": "HTTP 200 rows=21 base=39 filters=statuses=draft%2Capproved%2Cpaid&departments=Atlas+Aluminum+%28KSA%29+Transfer%2CAtlas+Tra"
+    },
+    {
+      "name": "filtered-exports-ticket-register",
+      "ok": true,
+      "detail": "xlsx=200 pdf=200"
+    },
+    {
+      "name": "filtered-detail-booking-register",
+      "ok": true,
+      "detail": "HTTP 200 rows=0 base=39 filters=statuses=draft,submitted"
+    },
+    {
+      "name": "filtered-exports-booking-register",
+      "ok": true,
+      "detail": "xlsx=200 pdf=200"
+    },
+    {
+      "name": "filtered-detail-loan-outstanding",
+      "ok": true,
+      "detail": "HTTP 200 rows=18 base=18 filters=statuses=active,deferred"
+    },
+    {
+      "name": "filtered-exports-loan-outstanding",
+      "ok": true,
+      "detail": "xlsx=200 pdf=200"
+    },
+    {
+      "name": "filtered-detail-loan-statement",
+      "ok": true,
+      "detail": "HTTP 200 rows=6 base=91 filters=employee_ids=5188c68d-a297-4a60-8fa1-a14ba23f84ce,938a1c83-559e-41b1-9390-f88b65b42f1a"
+    },
+    {
+      "name": "filtered-exports-loan-statement",
+      "ok": true,
+      "detail": "xlsx=200 pdf=200"
+    },
+    {
+      "name": "filtered-detail-loan-recovery-ledger",
+      "ok": true,
+      "detail": "HTTP 200 rows=91 base=91 filters=statuses=active"
+    },
+    {
+      "name": "filtered-exports-loan-recovery-ledger",
+      "ok": true,
+      "detail": "xlsx=200 pdf=200"
+    },
+    {
+      "name": "filtered-detail-commission-details",
+      "ok": true,
+      "detail": "HTTP 200 rows=6 base=6 filters=statuses=draft,approved,paid"
+    },
+    {
+      "name": "filtered-exports-commission-details",
+      "ok": true,
+      "detail": "xlsx=200 pdf=200"
+    },
+    {
+      "name": "filtered-detail-commission-summary",
+      "ok": true,
+      "detail": "HTTP 200 rows=3 base=6 filters=departments=Atlas+Aluminum+%28KSA%29+Transfer%2CAtlas+Transfer+1"
+    },
+    {
+      "name": "filtered-exports-commission-summary",
+      "ok": true,
+      "detail": "xlsx=200 pdf=200"
+    },
+    {
+      "name": "filtered-detail-commission-bi",
+      "ok": true,
+      "detail": "HTTP 200 rows=2 base=6 filters=group_by=department&statuses=draft,approved,paid"
+    },
+    {
+      "name": "filtered-exports-commission-bi",
+      "ok": true,
+      "detail": "xlsx=200 pdf=200"
+    },
+    {
+      "name": "filtered-detail-liability-projections",
+      "ok": true,
+      "detail": "HTTP 200 rows=18 base=18 filters=statuses=active"
+    },
+    {
+      "name": "filtered-exports-liability-projections",
+      "ok": true,
+      "detail": "xlsx=200 pdf=200"
+    },
+    {
+      "name": "filtered-detail-excess-recovery",
+      "ok": true,
+      "detail": "HTTP 200 rows=1 base=1 filters=statuses=approved,paid&date_from=2020-01-01&date_to=2030-12-31"
+    },
+    {
+      "name": "filtered-exports-excess-recovery",
+      "ok": true,
+      "detail": "xlsx=200 pdf=200"
+    },
+    {
+      "name": "filtered-detail-airfare-payable",
+      "ok": true,
+      "detail": "HTTP 200 rows=56 base=216 filters=year=2026&departments=Atlas+Aluminum+%28KSA%29+Transfer%2CAtlas+Transfer+1"
+    },
+    {
+      "name": "filtered-exports-airfare-payable",
+      "ok": true,
+      "detail": "xlsx=200 pdf=200"
+    },
+    {
+      "name": "filtered-detail-airfare-payable-summary",
+      "ok": true,
+      "detail": "HTTP 200 rows=56 base=216 filters=year=2026&departments=Atlas+Aluminum+%28KSA%29+Transfer%2CAtlas+Transfer+1"
+    },
+    {
+      "name": "filtered-exports-airfare-payable-summary",
+      "ok": true,
+      "detail": "xlsx=200 pdf=200"
+    },
+    {
+      "name": "filtered-detail-airfare-payable-exceptions",
+      "ok": true,
+      "detail": "HTTP 200 rows=20 base=20 filters=year=2026"
+    },
+    {
+      "name": "filtered-exports-airfare-payable-exceptions",
+      "ok": true,
+      "detail": "xlsx=200 pdf=200"
+    },
+    {
+      "name": "filtered-detail-hcm-attendance",
+      "ok": true,
+      "detail": "period rows=1944 dept-filtered=504 bogus-dept=0 filters=period=this_month"
+    },
+    {
+      "name": "filtered-exports-hcm-attendance",
+      "ok": true,
+      "detail": "xlsx=200 pdf=200"
+    },
+    {
+      "name": "filtered-detail-tt-latecomers",
+      "ok": true,
+      "detail": "period rows=5 dept-filtered=0 bogus-dept=0 filters=period=this_month"
+    },
+    {
+      "name": "filtered-exports-tt-latecomers",
+      "ok": true,
+      "detail": "xlsx=200 pdf=200"
+    },
+    {
+      "name": "filtered-detail-tt-absences",
+      "ok": true,
+      "detail": "period rows=625 dept-filtered=194 bogus-dept=0 filters=period=this_month"
+    },
+    {
+      "name": "filtered-exports-tt-absences",
+      "ok": true,
+      "detail": "xlsx=200 pdf=200"
+    },
+    {
+      "name": "filtered-detail-tt-missing-punch",
+      "ok": true,
+      "detail": "period rows=214 dept-filtered=65 bogus-dept=0 filters=period=this_month"
+    },
+    {
+      "name": "filtered-exports-tt-missing-punch",
+      "ok": true,
+      "detail": "xlsx=200 pdf=200"
+    },
+    {
+      "name": "filtered-detail-tt-employee-summary",
+      "ok": true,
+      "detail": "period rows=216 dept-filtered=56 bogus-dept=0 filters=period=this_month"
+    },
+    {
+      "name": "filtered-exports-tt-employee-summary",
+      "ok": true,
+      "detail": "xlsx=200 pdf=200"
+    },
+    {
+      "name": "filtered-detail-tt-department-summary",
+      "ok": true,
+      "detail": "period rows=9 dept-filtered=2 bogus-dept=0 filters=period=this_month"
+    },
+    {
+      "name": "filtered-exports-tt-department-summary",
+      "ok": true,
+      "detail": "xlsx=200 pdf=200"
+    },
+    {
+      "name": "filter-meta-employee-master",
+      "ok": true,
+      "detail": "HTTP 200 filters=['departments', 'pay_groups', 'designation', 'status']"
+    },
+    {
+      "name": "filter-meta-opening-balances",
+      "ok": true,
+      "detail": "HTTP 200 filters=['year', 'employee_ids', 'departments', 'pay_groups']"
+    },
+    {
+      "name": "filter-meta-entitlements",
+      "ok": true,
+      "detail": "HTTP 200 filters=['date_from', 'date_to']"
+    },
+    {
+      "name": "filter-meta-entitlement-balance-summary",
+      "ok": true,
+      "detail": "HTTP 200 filters=['year', 'employee_ids', 'departments', 'pay_groups']"
+    },
+    {
+      "name": "filter-meta-ticket-register",
+      "ok": true,
+      "detail": "HTTP 200 filters=['employee_ids', 'departments', 'statuses', 'date_from', 'date_to', 'month', 'month_from', 'month_to']"
+    },
+    {
+      "name": "filter-meta-booking-register",
+      "ok": true,
+      "detail": "HTTP 200 filters=['employee_ids', 'departments', 'statuses', 'date_from', 'date_to', 'month', 'month_from', 'month_to']"
+    },
+    {
+      "name": "filter-meta-loan-outstanding",
+      "ok": true,
+      "detail": "HTTP 200 filters=['employee_ids', 'departments', 'pay_groups', 'statuses']"
+    },
+    {
+      "name": "filter-meta-loan-statement",
+      "ok": true,
+      "detail": "HTTP 200 filters=['employee_ids', 'departments', 'statuses']"
+    },
+    {
+      "name": "filter-meta-loan-recovery-ledger",
+      "ok": true,
+      "detail": "HTTP 200 filters=['employee_ids', 'departments', 'statuses']"
+    },
+    {
+      "name": "filter-meta-commission-details",
+      "ok": true,
+      "detail": "HTTP 200 filters=['month', 'month_from', 'month_to', 'employee_ids', 'departments', 'pay_groups', 'statuses', 'currencies']"
+    },
+    {
+      "name": "filter-meta-commission-summary",
+      "ok": true,
+      "detail": "HTTP 200 filters=['month', 'month_from', 'month_to', 'employee_ids', 'departments', 'pay_groups', 'statuses', 'currencies']"
+    },
+    {
+      "name": "filter-meta-commission-bi",
+      "ok": true,
+      "detail": "HTTP 200 filters=['group_by', 'month', 'month_from', 'month_to', 'employee_ids', 'departments', 'pay_groups', 'statuses', 'currencies', 'designation', 'amount_min', 'amount_max', 'voucher_no']"
+    },
+    {
+      "name": "filter-meta-liability-projections",
+      "ok": true,
+      "detail": "HTTP 200 filters=['employee_ids', 'departments', 'statuses']"
+    },
+    {
+      "name": "filter-meta-excess-recovery",
+      "ok": true,
+      "detail": "HTTP 200 filters=['employee_ids', 'departments', 'statuses', 'date_from', 'date_to']"
+    },
+    {
+      "name": "filter-meta-airfare-payable",
+      "ok": true,
+      "detail": "HTTP 200 filters=['year', 'as_of_date', 'departments']"
+    },
+    {
+      "name": "filter-meta-airfare-payable-summary",
+      "ok": true,
+      "detail": "HTTP 200 filters=['year', 'as_of_date', 'departments']"
+    },
+    {
+      "name": "filter-meta-airfare-payable-exceptions",
+      "ok": true,
+      "detail": "HTTP 200 filters=['year', 'as_of_date', 'departments']"
+    },
+    {
+      "name": "filter-meta-hcm-attendance",
+      "ok": true,
+      "detail": "HTTP 200 filters=['period', 'date_from', 'date_to', 'departments']"
+    },
+    {
+      "name": "filter-meta-tt-latecomers",
+      "ok": true,
+      "detail": "HTTP 200 filters=['period', 'date_from', 'date_to', 'departments']"
+    },
+    {
+      "name": "filter-meta-tt-absences",
+      "ok": true,
+      "detail": "HTTP 200 filters=['period', 'date_from', 'date_to', 'departments']"
+    },
+    {
+      "name": "filter-meta-tt-missing-punch",
+      "ok": true,
+      "detail": "HTTP 200 filters=['period', 'date_from', 'date_to', 'departments']"
+    },
+    {
+      "name": "filter-meta-tt-employee-summary",
+      "ok": true,
+      "detail": "HTTP 200 filters=['period', 'date_from', 'date_to', 'departments']"
+    },
+    {
+      "name": "filter-meta-tt-department-summary",
+      "ok": true,
+      "detail": "HTTP 200 filters=['period', 'date_from', 'date_to', 'departments']"
+    },
+    {
+      "name": "filter-meta-alias-resolution",
+      "ok": true,
+      "detail": "booking-register resolves to the ticket-register spec"
+    },
+    {
+      "name": "filter-meta-auth-required",
+      "ok": true,
+      "detail": "meta endpoint rejects anonymous callers"
+    },
+    {
+      "name": "injection-literal-employee-master",
+      "ok": true,
+      "detail": "HTTP 200 rows=0 (literal match, no rows)"
+    },
+    {
+      "name": "injection-literal-ticket-register",
+      "ok": true,
+      "detail": "HTTP 422 rows=\u2014 (rejected by validation)"
+    },
+    {
+      "name": "injection-literal-loan-outstanding",
+      "ok": true,
+      "detail": "HTTP 200 rows=0 (literal match, no rows)"
+    },
+    {
+      "name": "injection-literal-excess-recovery",
+      "ok": true,
+      "detail": "HTTP 200 rows=0 (literal match, no rows)"
+    },
+    {
+      "name": "injection-literal-opening-balances",
+      "ok": true,
+      "detail": "HTTP 200 rows=0 (literal match, no rows)"
+    },
+    {
+      "name": "guardrail-bad-uuid-ticket-register",
+      "ok": true,
+      "detail": "HTTP 422 (expected 422)"
+    },
+    {
+      "name": "guardrail-bad-month-ticket-register",
+      "ok": true,
+      "detail": "HTTP 422 (expected 422)"
+    },
+    {
+      "name": "guardrail-oversized-list-employee-master",
+      "ok": true,
+      "detail": "HTTP 422 (expected 422)"
+    },
+    {
+      "name": "guardrail-bad-company-commission-details",
+      "ok": true,
+      "detail": "HTTP 422 (expected 422)"
+    },
+    {
+      "name": "guardrail-bad-company-5digit-loan-outstanding",
+      "ok": true,
+      "detail": "HTTP 422 (expected 422)"
+    },
+    {
+      "name": "cross-company-scoped-empty",
+      "ok": true,
+      "detail": "HTTP 200 rows=0"
+    },
+    {
+      "name": "ui-reports-200",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "ui-standard-filter-card",
+      "ok": true,
+      "detail": "bundle markers found: ['payable-departments', 'standard-filters', 'std-employees'] across 12 chunks"
+    }
+  ]
+}

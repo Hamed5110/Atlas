@@ -1,0 +1,30 @@
+# HCM Airfare — ONE requirements file (pinned floors from pyproject.toml)
+# Install: pip install -r requirements.txt
+# Optional groups: pip install -e ".[dev,test,ml]"
+
+alembic>=1.14
+bcrypt>=4.2
+celery[redis]>=5.5
+email-validator>=2.2
+fastapi>=0.115
+httpx>=0.28
+mcp>=2.3
+openpyxl>=3.1
+pydantic-settings>=2.7
+PyJWT>=2.10
+PySide6>=6.8
+pyodbc>=5.2
+python-multipart>=0.0.20
+reportlab>=4.2
+redis>=6.0
+sqlalchemy>=2.0
+structlog>=24.4
+prometheus-client>=0.21
+uvicorn[standard]>=0.34
+
+# Test / V&V
+pytest>=8.3
+pytest-asyncio>=0.25
+pytest-cov>=6.0
+playwright>=1.49
+pytest-playwright>=0.6

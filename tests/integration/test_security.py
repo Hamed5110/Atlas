@@ -38,11 +38,9 @@ def test_xss_employee_name_stored_as_plain_text(
 
 
 def test_formula_injection_prefixed_in_excel_export() -> None:
-    from io import BytesIO
 
     from openpyxl import load_workbook
 
-    from airfare_management.infrastructure.documents import export_workbook
 
     workbook_bytes = export_workbook(
         "Employees",

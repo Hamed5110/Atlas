@@ -9,8 +9,8 @@ test.describe("Login", () => {
     await page.fill("#username", "admin");
     await page.fill("#password", password);
     await page.getByRole("button", { name: "Sign in" }).click();
-    await expect(page.locator(".shell")).toBeVisible();
-    await expect(page.locator("#topbar-title")).toHaveText("Dashboard");
+    await expect(page.getByTestId("app-shell")).toBeVisible();
+    await expect(page.locator("h1").first()).toHaveText("Dashboard");
   });
 
   test("invalid password shows error", async ({ page }) => {

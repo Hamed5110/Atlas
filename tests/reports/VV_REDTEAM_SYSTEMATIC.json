@@ -1,0 +1,251 @@
+{
+  "mode": "vv-redteam-systematic",
+  "frameworks": {
+    "ieee_1012": "Verification vs Validation (IEEE 1012-2024 framing)",
+    "owasp_asvs": "ASVS 5.x API/auth/input (selected Level-1/2 probes)",
+    "owasp_wstg": "WSTG-ATHN / AUTHZ / INPV / APIT style attacks"
+  },
+  "started_at": "2026-09-21T08:04:47.818802+00:00",
+  "checks": [
+    {
+      "phase": "VERIFICATION",
+      "name": "V-DB-mssql-only",
+      "ok": true,
+      "detail": "127.0.0.1/HCM_Airfare_Management?driver=ODBC+Driver+18+for+SQL+Server&Encrypt=yes&TrustSer",
+      "map": "IEEE1012:product-integrity"
+    },
+    {
+      "phase": "VERIFICATION",
+      "name": "V-tool-mssql-integrity",
+      "ok": true,
+      "detail": "rc=0 orphans: orphans={'employees.company': 0, 'tickets.employee': 0, 'loans.employee': 0, 'tt_days.employee': 0} [PASS] fk_index_coverage: missing=0 VERDICT: GREEN ",
+      "map": "IEEE1012:testing"
+    },
+    {
+      "phase": "VERIFICATION",
+      "name": "V-tool-redteam-structure",
+      "ok": true,
+      "detail": "rc=0 e: targets=['HCM_Airfare_Management'] [PASS] config_mssql_only: 127.0.0.1/HCM_Airfare_Management?driver=ODBC+Driver+18+for+SQL+Server&Encrypt=ye VERDICT: GREEN ",
+      "map": "IEEE1012:testing"
+    },
+    {
+      "phase": "VALIDATION",
+      "name": "VAL-ops-health",
+      "ok": true,
+      "detail": "HTTP 200",
+      "map": "IEEE1012:ops-env"
+    },
+    {
+      "phase": "REDTEAM",
+      "name": "RT-auth-invalid-password",
+      "ok": true,
+      "detail": "HTTP 401",
+      "map": "WSTG-ATHN / ASVS-auth"
+    },
+    {
+      "phase": "VALIDATION",
+      "name": "VAL-auth-bootstrap",
+      "ok": true,
+      "detail": "HTTP 200",
+      "map": "WSTG-ATHN"
+    },
+    {
+      "phase": "VALIDATION",
+      "name": "VAL-auth-me",
+      "ok": true,
+      "detail": "HTTP 200",
+      "map": "ASVS-session"
+    },
+    {
+      "phase": "REDTEAM",
+      "name": "RT-auth-junk-jwt",
+      "ok": true,
+      "detail": "HTTP 401",
+      "map": "WSTG-SESS / ASVS-session"
+    },
+    {
+      "phase": "VALIDATION",
+      "name": "VAL-tenant-company",
+      "ok": true,
+      "detail": "0001",
+      "map": "ops-env"
+    },
+    {
+      "phase": "REDTEAM",
+      "name": "RT-input-bad-erase-confirm",
+      "ok": true,
+      "detail": "HTTP 422 {\"detail\":[{\"type\":\"literal_error\",\"loc\":[\"body\",\"confirm\"],\"msg\":\"Input should be 'ERASE_ALL_DATA'\"",
+      "map": "WSTG-INPV / ASVS-input"
+    },
+    {
+      "phase": "REDTEAM",
+      "name": "RT-authz-admin-no-token",
+      "ok": true,
+      "detail": "HTTP 401",
+      "map": "WSTG-AUTHZ / WSTG-APIT"
+    },
+    {
+      "phase": "VALIDATION",
+      "name": "VAL-admin-backups",
+      "ok": true,
+      "detail": "HTTP 200",
+      "map": "IEEE1012:intended-use"
+    },
+    {
+      "phase": "VALIDATION",
+      "name": "VAL-reports-tt-week",
+      "ok": true,
+      "detail": "HTTP 200 count=216",
+      "map": "IEEE1012:intended-use"
+    },
+    {
+      "phase": "VALIDATION",
+      "name": "VAL-commission-meta",
+      "ok": true,
+      "detail": "HTTP 200",
+      "map": "IEEE1012:intended-use"
+    },
+    {
+      "phase": "VALIDATION",
+      "name": "VAL-commission-list",
+      "ok": true,
+      "detail": "HTTP 200",
+      "map": "IEEE1012:intended-use"
+    },
+    {
+      "phase": "VALIDATION",
+      "name": "VAL-commission-report-detail",
+      "ok": true,
+      "detail": "HTTP 200 count=9",
+      "map": "IEEE1012:intended-use"
+    },
+    {
+      "phase": "REDTEAM",
+      "name": "RT-commission-no-token",
+      "ok": true,
+      "detail": "HTTP 401",
+      "map": "WSTG-AUTHZ / ASVS-auth"
+    },
+    {
+      "phase": "REDTEAM",
+      "name": "RT-commission-invalid-month",
+      "ok": true,
+      "detail": "HTTP 422",
+      "map": "WSTG-INPV / ASVS-input"
+    },
+    {
+      "phase": "REDTEAM",
+      "name": "RT-commission-negative-amount",
+      "ok": true,
+      "detail": "HTTP 422",
+      "map": "WSTG-INPV / ASVS-input"
+    },
+    {
+      "phase": "REDTEAM",
+      "name": "RT-commission-ghost-id",
+      "ok": true,
+      "detail": "HTTP 404",
+      "map": "WSTG-APIT"
+    },
+    {
+      "phase": "REDTEAM",
+      "name": "RT-commission-bulk-delete-injection",
+      "ok": true,
+      "detail": "HTTP 200 {\"deleted\":0,\"missing\":[\"'; DROP TABLE commission_lines;--\"]}",
+      "map": "WSTG-INPV / ASVS-input"
+    },
+    {
+      "phase": "VALIDATION",
+      "name": "VAL-commission-vouchers-list",
+      "ok": true,
+      "detail": "HTTP 200",
+      "map": "IEEE1012:intended-use"
+    },
+    {
+      "phase": "REDTEAM",
+      "name": "RT-commission-voucher-no-token",
+      "ok": true,
+      "detail": "HTTP 401",
+      "map": "WSTG-AUTHZ / ASVS-auth"
+    },
+    {
+      "phase": "REDTEAM",
+      "name": "RT-commission-voucher-invalid-month",
+      "ok": true,
+      "detail": "HTTP 422",
+      "map": "WSTG-INPV / ASVS-input"
+    },
+    {
+      "phase": "REDTEAM",
+      "name": "RT-commission-voucher-negative-line",
+      "ok": true,
+      "detail": "HTTP 422",
+      "map": "WSTG-INPV / ASVS-input"
+    },
+    {
+      "phase": "REDTEAM",
+      "name": "RT-commission-voucher-ghost-id",
+      "ok": true,
+      "detail": "HTTP 404",
+      "map": "WSTG-APIT"
+    },
+    {
+      "phase": "VALIDATION",
+      "name": "VAL-commission-bi-report",
+      "ok": true,
+      "detail": "HTTP 200 count=7",
+      "map": "IEEE1012:intended-use"
+    },
+    {
+      "phase": "REDTEAM",
+      "name": "RT-commission-bi-invalid-month",
+      "ok": true,
+      "detail": "HTTP 422",
+      "map": "WSTG-INPV / ASVS-input"
+    },
+    {
+      "phase": "VALIDATION",
+      "name": "VAL-ui-login",
+      "ok": true,
+      "detail": "HTTP 200",
+      "map": "IEEE1012:ops-env"
+    },
+    {
+      "phase": "VALIDATION",
+      "name": "VAL-ui-dashboard",
+      "ok": true,
+      "detail": "HTTP 200",
+      "map": "IEEE1012:ops-env"
+    },
+    {
+      "phase": "VALIDATION",
+      "name": "VAL-ui-reports",
+      "ok": true,
+      "detail": "HTTP 200",
+      "map": "IEEE1012:ops-env"
+    },
+    {
+      "phase": "VALIDATION",
+      "name": "VAL-ui-backups",
+      "ok": true,
+      "detail": "HTTP 200",
+      "map": "IEEE1012:ops-env"
+    },
+    {
+      "phase": "REDTEAM",
+      "name": "RT-merge-endpoint-gone",
+      "ok": true,
+      "detail": "HTTP 404",
+      "map": "WSTG-APIT"
+    },
+    {
+      "phase": "REDTEAM",
+      "name": "RT-merge-ui-gone",
+      "ok": true,
+      "detail": "HTTP 404",
+      "map": "WSTG-CONF"
+    }
+  ],
+  "verdict": "GREEN",
+  "finished_at": "2026-09-21T08:04:50.611114+00:00"
+}

@@ -16,7 +16,8 @@ from airfare_management.infrastructure.security import (
     hash_refresh_token,
 )
 from airfare_management.infrastructure.tasks import system_health
-from airfare_management.shared import Money, Result, SystemClock, correlation_id, parse_uuid
+from airfare_management.shared import Money, Result, SystemClock, correlation_id
+from airfare_management.company_ids import coerce_company_id
 
 
 @pytest.fixture
@@ -83,7 +84,8 @@ def test_shared_kernel_primitives() -> None:
     assert SystemClock().now().tzinfo is UTC
     assert correlation_id("request_123") == "request_123"
     assert len(correlation_id("not valid!")) == 36
-    assert str(parse_uuid(DEFAULT_COMPANY_ID)) == DEFAULT_COMPANY_ID
+    assert coerce_company_id(DEFAULT_COMPANY_ID) == DEFAULT_COMPANY_ID
+    assert coerce_company_id("0001") == "0001"
 
 
 def test_refresh_rotation_reuse_logout_and_lockout(client: TestClient) -> None:
@@ -473,29 +475,6 @@ def test_documents_import_attachment_password_and_delete_paths(client: TestClien
     assert export.content.startswith(b"PK")
 
     employee = _employee(client, headers, "ATT-01")
-    attachment = client.post(
-        f"/v1/attachments?entity_type=employee&entity_id={employee['id']}",
-        headers=headers,
-        files={"file": ("proof.pdf", b"%PDF-1.4 verified document", "application/pdf")},
-    )
-    assert attachment.status_code == 201
-    assert attachment.json()["sha256"]
-    rejected_mime = client.post(
-        f"/v1/attachments?entity_type=employee&entity_id={employee['id']}",
-        headers=headers,
-        files={"file": ("proof.txt", b"verified document", "text/plain")},
-    )
-    assert rejected_mime.status_code == 422
-    empty = client.post(
-        f"/v1/attachments?entity_type=employee&entity_id={employee['id']}",
-        headers=headers,
-        files={"file": ("empty.pdf", b"", "application/pdf")},
-    )
-    assert empty.status_code == 422
-    report = client.get("/v1/reports/excess.pdf", headers=headers)
-    assert report.status_code == 200
-    assert report.content.startswith(b"%PDF")
-
     ticket = client.post(
         "/v1/tickets",
         headers=headers,
@@ -509,6 +488,31 @@ def test_documents_import_attachment_password_and_delete_paths(client: TestClien
             "company_paid": "500",
         },
     ).json()
+    # Client uploads are whitelisted to Ticket documents / Leave settlements; system
+    # A4 slips are generated on issue, so employee-level uploads are rejected.
+    attachment = client.post(
+        f"/v1/attachments?entity_type=ticket_receipt&entity_id={ticket['id']}",
+        headers=headers,
+        files={"file": ("proof.pdf", b"%PDF-1.4 verified document", "application/pdf")},
+    )
+    assert attachment.status_code == 201
+    assert attachment.json()["sha256"]
+    rejected_mime = client.post(
+        f"/v1/attachments?entity_type=ticket_receipt&entity_id={ticket['id']}",
+        headers=headers,
+        files={"file": ("proof.txt", b"verified document", "text/plain")},
+    )
+    assert rejected_mime.status_code == 422
+    empty = client.post(
+        f"/v1/attachments?entity_type=ticket_receipt&entity_id={ticket['id']}",
+        headers=headers,
+        files={"file": ("empty.pdf", b"", "application/pdf")},
+    )
+    assert empty.status_code == 422
+    report = client.get("/v1/reports/excess.pdf", headers=headers)
+    assert report.status_code == 200
+    assert report.content.startswith(b"%PDF")
+
     assert (
         client.delete(
             f"/v1/tickets/{ticket['id']}",

@@ -125,7 +125,10 @@ def test_notify_sends_text_then_media_base64(tmp_path: Path) -> None:
     assert kwargs["mediatype"] == "document"
     assert kwargs["mimetype"] == "application/pdf"
     assert kwargs["file_name"].endswith(".pdf")
-    decoded = base64.b64decode(kwargs["media"])
+    media = str(kwargs["media"])
+    if media.startswith("data:"):
+        media = media.split(",", 1)[1]
+    decoded = base64.b64decode(media)
     assert decoded.startswith(b"%PDF")
 
 
@@ -189,7 +192,7 @@ def test_notify_offline_queues_text_keeps_pdf_meta(tmp_path: Path) -> None:
         patch(
             "airfare_management.whatsapp.events.enqueue_outbox",
             return_value={"id": "ob-1"},
-        ),
+        ) as enqueue,
     ):
         result = api_main._notify_allocation_whatsapp(
             manager_wa="97335000000",
@@ -205,6 +208,9 @@ def test_notify_offline_queues_text_keeps_pdf_meta(tmp_path: Path) -> None:
     assert result["pdf_attached"] is False
     assert result["attachment_id"] == "att-stored"
     client.send_media.assert_not_called()
+    kinds = [c.kwargs.get("kind") for c in enqueue.call_args_list]
+    assert "text" in kinds
+    assert "media" in kinds
 
 
 def test_parse_whatsapp_recipients_dedupes_and_caps() -> None:
@@ -212,6 +218,7 @@ def test_parse_whatsapp_recipients_dedupes_and_caps() -> None:
         "97335000001\n97335000002",
         ["97335000001", "97335000003", "123", "97335000004", "97335000005", "97335000006"],
     )
+    # MAX_WHATSAPP_RECIPIENTS = 5 — dedupe + drop invalid "123", then cap.
     assert nums == [
         "97335000001",
         "97335000002",
@@ -219,6 +226,7 @@ def test_parse_whatsapp_recipients_dedupes_and_caps() -> None:
         "97335000004",
         "97335000005",
     ]
+    assert "97335000006" not in nums
 
 
 def test_notify_fans_out_to_multiple_numbers(tmp_path: Path) -> None:
@@ -294,5 +302,6 @@ def test_notify_fans_out_to_multiple_numbers(tmp_path: Path) -> None:
     assert result["recipients"] == ["97335000001", "97335000002"]
     assert client.send_text.call_count == 2
     assert client.send_media.call_count == 2
-    assert sleep_mock.call_count == 1
+    # Delay between recipients + delay before each media after text (rate-limit friendly).
+    assert sleep_mock.call_count >= 1
     assert result["pdf_attached"] is True

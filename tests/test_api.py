@@ -105,7 +105,7 @@ def test_list_screens_show_employee_code_not_only_uuid() -> None:
         json={
             "code": "0042",
             "full_name": "Label Check",
-            "company_id": "11111111-1111-1111-1111-111111111111",
+            "company_id": "0001",
             "join_date": "2024-01-15",
         },
     )

@@ -24,6 +24,7 @@ REPORT_NAMES = (
     "airfare-payable",
     "airfare-payable-summary",
     "airfare-payable-exceptions",
+    "airfare-amount-balance",
 )
 
 

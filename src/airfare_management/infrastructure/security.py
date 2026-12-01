@@ -49,6 +49,8 @@ def issue_access_token(
     *,
     username: str | None = None,
     session_id: str | None = None,
+    deny: frozenset[str] | set[str] = frozenset(),
+    acl: dict[str, Any] | None = None,
 ) -> str:
     """Issue a short-lived signed access token.
 
@@ -59,6 +61,8 @@ def issue_access_token(
         now: Injectable UTC clock value.
         username: Optional username copied into claims.
         session_id: Refresh-token session family identifier.
+        deny: Module ids removed by custom roles.
+        acl: Optional screen/report activity map (SAP ACTVT-style).
 
     Returns:
         Encoded JWT.
@@ -77,6 +81,13 @@ def issue_access_token(
         claims["username"] = username
     if session_id is not None:
         claims["session_id"] = session_id
+    if deny:
+        claims["deny"] = sorted(deny)
+    if acl and (acl.get("screens") or acl.get("reports")):
+        claims["acl"] = {
+            "screens": dict(acl.get("screens") or {}),
+            "reports": dict(acl.get("reports") or {}),
+        }
     return jwt.encode(claims, settings.jwt_secret, algorithm="HS256")
 
 

@@ -7,8 +7,11 @@ from decimal import Decimal
 import pytest
 
 from airfare_management.application.documents import DocumentParamsError
+from airfare_management.application.documents import KIND_CONTRACT, KIND_OFFER
 from airfare_management.application.hr_lifecycle import (
+    HR_FORM_KINDS,
     KIND_MISTAKE_FINE,
+    KIND_TITLES,
     LIFECYCLE_KINDS,
     RECOVERY_CONVERT_LOAN,
     RECOVERY_LUMP_SUM,
@@ -17,6 +20,8 @@ from airfare_management.application.hr_lifecycle import (
     _extract_tokens,
     _field_key,
     _normalize_field,
+    _seed_param_lists,
+    _seeded_param_keys,
     plan_mistake_fine_recovery,
     validate_lifecycle_params,
 )
@@ -29,6 +34,30 @@ def test_lifecycle_kinds_and_seeds_align() -> None:
     assert KIND_MISTAKE_FINE in LIFECYCLE_KINDS
     assert len(SEEDED) >= 7
     assert any(t.key == "mistake_fine_default" for t in SEEDED)
+
+
+def test_hr_form_kinds_include_offer_and_contract() -> None:
+    assert KIND_OFFER in HR_FORM_KINDS
+    assert KIND_CONTRACT in HR_FORM_KINDS
+    assert set(LIFECYCLE_KINDS).issubset(set(HR_FORM_KINDS))
+    assert KIND_TITLES[KIND_OFFER] == "Offer Letter"
+    assert KIND_TITLES[KIND_CONTRACT] == "Contracts"
+    offer_req, offer_opt = _seed_param_lists(KIND_OFFER)
+    contract_req, _contract_opt = _seed_param_lists(KIND_CONTRACT)
+    assert "full_name" in offer_req and "basic" in offer_req
+    assert "working_hours" in contract_req
+    assert "nature_of_employment" in _seeded_param_keys(KIND_OFFER)
+    assert "special_terms" in offer_opt or "special_terms" in offer_req
+
+
+def test_print_options_catalog_lists_offer_contract() -> None:
+    from airfare_management.application.hr_lifecycle import print_options_catalog
+
+    catalog = print_options_catalog()
+    keys = {k["key"] for k in catalog["form_kinds"]}
+    assert KIND_OFFER in keys and KIND_CONTRACT in keys
+    assert KIND_OFFER in catalog["template_bound_by_kind"]
+    assert "basic" in catalog["template_bound_by_kind"][KIND_OFFER]
 
 
 def test_field_key_sanitizes() -> None:

@@ -110,7 +110,7 @@ def test_row_loan_and_unit_of_work_repositories() -> None:
         assert companies.get(company_id) is company
         assert companies.get("missing") is None
         assert (
-            len(companies.list_active(CompanyRow.active.is_(True), order_by=CompanyRow.code)) == 1
+            len(companies.list_active(CompanyRow.active == True, order_by=CompanyRow.code)) == 1  # noqa: E712
         )
         assert companies.scalar(select(func.count()).select_from(CompanyRow)) == 1
         assert list(companies.scalars(select(CompanyRow))) == [company]

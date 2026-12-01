@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
 from airfare_management.api.main import DEFAULT_COMPANY_ID
-from tests.helpers import create_employee
+from tests.helpers import create_employee, create_ticket
 
 pytestmark = pytest.mark.integration
 
@@ -196,6 +196,51 @@ def test_opening_balance_import_rejects_days_over_cap(
     assert "60" in rows[0]["message"]
 
 
+_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def test_opening_balance_import_bad_file_is_422(
+    client: TestClient, admin_headers: dict[str, str]
+) -> None:
+    """A non-xlsx upload returns a readable 422, not an internal server error."""
+    preview = client.post(
+        "/v1/opening-balances/import/preview",
+        headers=admin_headers,
+        files={"file": ("balances.xlsx", b"not a workbook", _XLSX)},
+    )
+    assert preview.status_code == 422, preview.text
+    assert preview.json()["code"] == "invalid_workbook"
+    assert "Excel" in preview.json()["detail"]
+
+
+def test_opening_balance_import_messy_layout(
+    client: TestClient, admin_headers: dict[str, str]
+) -> None:
+    """Title rows, 'Emp Code' header, numeric text and blank days all preview cleanly."""
+    employee = create_employee(client, admin_headers)
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.append(["Opening balances 2026"])
+    sheet.append(["Emp Code", "Year", "Opening Days"])
+    sheet.append([employee["code"], 2026, " 12.5 "])
+    sheet.append([employee["code"], 2025, None])
+    sheet.append([employee["code"], 2024, "ten"])
+    buffer = BytesIO()
+    workbook.save(buffer)
+    preview = client.post(
+        "/v1/opening-balances/import/preview",
+        headers=admin_headers,
+        files={"file": ("balances.xlsx", buffer.getvalue(), _XLSX)},
+    )
+    assert preview.status_code == 200, preview.text
+    rows = preview.json()["rows"]
+    assert [row["row"] for row in rows] == [3, 4, 5]
+    assert rows[0]["severity"] == "READY"
+    assert rows[1]["message"] == "Opening days is required."
+    assert "must be a number" in rows[2]["message"]
+
+
 def test_opening_balance_export_round_trip(
     client: TestClient, admin_headers: dict[str, str]
 ) -> None:
@@ -220,6 +265,31 @@ def test_opening_balance_export_round_trip(
         == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     )
     assert len(exported.content) > 100
+
+
+def test_opening_balance_import_commits_rows_exactly_as_the_ui_sends_them(
+    client: TestClient, admin_headers: dict[str, str]
+) -> None:
+    """The import panel posts preview rows back unchanged (severity, message, action...)."""
+    employee = create_employee(client, admin_headers)
+    payload = _opening_balance_workbook([(employee["code"], 2026, 20, 0, None, None)])
+    preview = client.post(
+        "/v1/opening-balances/import/preview",
+        headers=admin_headers,
+        files={"file": ("balances.xlsx", payload, _XLSX)},
+    )
+    assert preview.status_code == 200, preview.text
+    rows = preview.json()["rows"]
+    assert rows[0]["severity"] == "READY"
+    commit = client.post(
+        "/v1/opening-balances/import/commit",
+        headers=admin_headers,
+        json={"rows": rows},
+    )
+    assert commit.status_code == 200, commit.text
+    assert commit.json()["imported"] == 1
+    listed = client.get("/v1/opening-balances?limit=500", headers=admin_headers)
+    assert any(item["employee_id"] == employee["id"] for item in listed.json())
 
 
 def test_opening_balance_import_rejects_soft_deleted_employee(
@@ -267,9 +337,10 @@ def test_formula_injection_cell_stored_as_text_on_import(
 
 def test_large_attachment_rejected(client: TestClient, admin_headers: dict[str, str]) -> None:
     employee = create_employee(client, admin_headers)
+    ticket = create_ticket(client, admin_headers, str(employee["id"]))
     oversized = b"0" * (25 * 1024 * 1024 + 1)
     response = client.post(
-        f"/v1/attachments?entity_type=employee&entity_id={employee['id']}",
+        f"/v1/attachments?entity_type=ticket_receipt&entity_id={ticket['id']}",
         headers=admin_headers,
         files={"file": ("large.pdf", oversized, "application/pdf")},
     )

@@ -9,15 +9,17 @@ from uuid import UUID
 
 from airfare_management.domain.models import Employee, Entity
 from airfare_management.domain.services import (
-    AIRFARE_CYCLE_DAYS,
+    ENTITLEMENT_METHOD_ROLLING,
     AllocationEntitlementResult,
     AllocationPolicy,
     EntitlementResult,
     ExcessSettlementOption,
     ExcessSettlementResult,
     RateSource,
-    calculate_allocation_entitlement,
+    RollingOpeningBalance,
+    RollingTicket,
     calculate_entitlement,
+    calculate_rolling_entitlement,
     resolve_airfare_rate_hierarchy,
     resolve_entitlement_cap,
     settle_excess_ticket,
@@ -100,7 +102,7 @@ class CreateEmployee:
 
     code: str
     full_name: str
-    company_id: UUID
+    company_id: str
     join_date: date
     department: str = ""
     branch: str = ""
@@ -197,12 +199,17 @@ class PreviewAllocation:
     requested_ticket_amount: Decimal | None = None
     excess_option: ExcessSettlementOption | None = None
     tenure_months: int | None = None
+    emi_amount: Decimal | None = None
     paid_days: Decimal = Decimal("0")
     current_year_spending: Decimal = Decimal("0")
     ytd_paid_days: Decimal | None = None
     ytd_spending: Decimal | None = None
     policy: AllocationPolicy = AllocationPolicy()
     rate_effective_from: date | None = None
+    # Rolling method inputs loaded from the database; None means no employee history
+    # (what-if preview), so the manual opening / last-ticket fields are used instead.
+    rolling_opening: RollingOpeningBalance | None = None
+    rolling_tickets: tuple[RollingTicket, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,23 +246,10 @@ class AllocationQueryHandler:
             query.global_cap,
             query.company_cap,
         )
-        entitlement = calculate_entitlement_engine(
-            as_of_date=query.as_of_date,
-            date_of_joining=query.date_of_joining,
-            last_ticket_date=query.last_ticket_date,
-            opening_balance_days=query.opening_balance_days,
-            opening_balance_amount=query.opening_balance_amount,
-            airfare_rate=airfare_rate,
-            rate_source=source,
-            max_entitlement_cap_rate=cap,
-            paid_days=query.paid_days,
-            current_year_spending=query.current_year_spending,
-            prefer_mssql=False,
-            policy=query.policy,
-            rate_effective_from=query.rate_effective_from,
-            ytd_paid_days=query.ytd_paid_days,
-            ytd_spending=query.ytd_spending,
-        )
+        if query.policy.entitlement_method == ENTITLEMENT_METHOD_ROLLING:
+            entitlement = self._rolling(query, airfare_rate, source, cap)
+        else:
+            entitlement = self._calendar(query, airfare_rate, source, cap)
         settlement = None
         ticket = query.requested_ticket_amount
         if ticket is not None and query.excess_option is not None:
@@ -272,6 +266,7 @@ class AllocationQueryHandler:
                     entitlement.final_entitlement_amount,
                     query.excess_option,
                     query.tenure_months,
+                    query.emi_amount,
                 )
         elif ticket is not None and ticket <= entitlement.final_entitlement_amount:
             settlement = settle_excess_ticket(
@@ -281,3 +276,63 @@ class AllocationQueryHandler:
                 None,
             )
         return AllocationPreview(entitlement, source, settlement, ticket)
+
+    @staticmethod
+    def _rolling(
+        query: PreviewAllocation,
+        airfare_rate: Decimal,
+        source: RateSource,
+        cap: Decimal | None,
+    ) -> AllocationEntitlementResult:
+        opening = query.rolling_opening
+        tickets = query.rolling_tickets
+        if tickets is None:
+            tickets = ()
+            if query.opening_balance_days > 0 or query.opening_balance_amount > 0:
+                opening = RollingOpeningBalance(
+                    balance_year=query.as_of_date.year,
+                    opening_days=query.opening_balance_days,
+                    paid_days=query.paid_days,
+                    opening_amount=query.opening_balance_amount,
+                )
+            if query.last_ticket_date is not None:
+                # A what-if last ticket is assumed to have used the whole balance.
+                tickets = (
+                    RollingTicket(query.last_ticket_date, airfare_rate, None, "Last ticket"),
+                )
+        return calculate_rolling_entitlement(
+            as_of_date=query.as_of_date,
+            date_of_joining=query.date_of_joining,
+            opening=opening,
+            tickets=tickets,
+            airfare_rate=airfare_rate,
+            rate_source=source,
+            max_entitlement_cap_rate=cap,
+            max_balance_days=query.policy.max_balance_days,
+            policy=query.policy,
+        )
+
+    @staticmethod
+    def _calendar(
+        query: PreviewAllocation,
+        airfare_rate: Decimal,
+        source: RateSource,
+        cap: Decimal | None,
+    ) -> AllocationEntitlementResult:
+        return calculate_entitlement_engine(
+            as_of_date=query.as_of_date,
+            date_of_joining=query.date_of_joining,
+            last_ticket_date=query.last_ticket_date,
+            opening_balance_days=query.opening_balance_days,
+            opening_balance_amount=query.opening_balance_amount,
+            airfare_rate=airfare_rate,
+            rate_source=source,
+            max_entitlement_cap_rate=cap,
+            paid_days=query.paid_days,
+            current_year_spending=query.current_year_spending,
+            prefer_mssql=False,
+            policy=query.policy,
+            rate_effective_from=query.rate_effective_from,
+            ytd_paid_days=query.ytd_paid_days,
+            ytd_spending=query.ytd_spending,
+        )

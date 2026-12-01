@@ -20,6 +20,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from airfare_management.company_ids import coerce_company_id
 from airfare_management.domain.models import DomainError
 from airfare_management.infrastructure.database import EmployeeRow
 from airfare_management.infrastructure.schema import CompanyRow, DocumentRow
@@ -34,6 +35,14 @@ DOCUMENT_KINDS = (KIND_OFFER, KIND_CONTRACT)
 VOUCHER_PREFIX = {
     KIND_OFFER: "OFL",
     KIND_CONTRACT: "CO",
+    # Lifecycle letters (additive — allocated via same Focus-style YY-NNN scheme)
+    "warning_letter": "WRN",
+    "salary_increment": "INC",
+    "experience_certificate": "EXP",
+    "relieving_certificate": "REL",
+    "disciplinary_notice": "DIS",
+    "promotion_notice": "PRM",
+    "mistake_with_fine": "MIF",
 }
 
 
@@ -82,10 +91,17 @@ TEMPLATES: tuple[TemplateInfo, ...] = (
         key="offer_default",
         kind=KIND_OFFER,
         label="Offer Letter",
-        description="Focus-style offer with Basic / HRA / Petrol / Car / Special Duty grid.",
+        description="Focus dual-column offer (EN LEFT | AR RIGHT) with salary grid and manual EN/AR notes.",
         template="documents/offer_letter/default.html",
         required_params=_COMMON_REQUIRED,
-        optional_params=_COMMON_OPTIONAL + ("traveling_airfare", "offer_valid_until", "nature_of_employment_arabic"),
+        optional_params=_COMMON_OPTIONAL
+        + (
+            "traveling_airfare",
+            "offer_valid_until",
+            "nature_of_employment_arabic",
+            "additional_details_ar",
+            "narration_ar",
+        ),
     ),
     TemplateInfo(
         key="contract_unlimited",
@@ -153,13 +169,21 @@ def employee_defaults(employee: EmployeeRow) -> dict[str, str]:
         "document_date": today,
         "cpr_no": getattr(employee, "cpr_no", None) or "",
         "employee_name_arabic": getattr(employee, "arabic_name", None) or "",
-        "basic": str(employee.monthly_salary) if employee.monthly_salary is not None else "",
+        "basic": (
+            str(employee.basic_salary)
+            if getattr(employee, "basic_salary", None) is not None
+            else (str(employee.monthly_salary) if employee.monthly_salary is not None else "")
+        ),
         "probation_months": "3",
         "annual_leave_days": "30",
-        "hra": "",
+        "hra": str(employee.hra) if getattr(employee, "hra", None) is not None else "",
         "petrol_allowance": "",
         "car_allowance": "",
-        "special_duty_allowance": "",
+        "special_duty_allowance": (
+            str(employee.special_duty_allowance)
+            if getattr(employee, "special_duty_allowance", None) is not None
+            else ""
+        ),
         "working_hours": "48",
         "notice_period_days": "30",
         "duration_months": "24",
@@ -565,7 +589,7 @@ def sanitize_printable_field(value: str, *, limit: int | None = None) -> str:
     text = _FORMAT_TOKEN_RE.sub("", text)
     cleaned: list[str] = []
     for ch in text:
-        if ch in " \t.,;:'-/()&+@#%°·•–—":
+        if ch in " \t.,;:'-/()&+@#%°·•–—|":
             cleaned.append(" " if ch == "\t" else ch)
         elif ch.isalpha() or ch.isdigit() or unicodedata.category(ch).startswith(
             ("L", "M", "N", "Z")
@@ -646,9 +670,11 @@ def validate_params(template: TemplateInfo, params: dict[str, Any]) -> dict[str,
         "signatory_title": _text_param(params, "signatory_title", limit=120) or "Human Resources",
         "special_terms": _text_param(params, "special_terms", limit=2000),
         "narration": _text_param(params, "narration", limit=2000),
+        "narration_ar": _text_param(params, "narration_ar", limit=2000),
         "employee_name_arabic": _text_param(params, "employee_name_arabic", limit=200),
         "cpr_no": _text_param(params, "cpr_no", limit=40),
         "additional_details": _text_param(params, "additional_details", limit=2000),
+        "additional_details_ar": _text_param(params, "additional_details_ar", limit=2000),
         "address_villa": _text_param(params, "address_villa", limit=120),
         "address_street": _text_param(params, "address_street", limit=120),
         "address_block": _text_param(params, "address_block", limit=40),
@@ -750,7 +776,7 @@ def allocate_voucher_no(session: Session, *, kind: str, document_date: date) -> 
 def _resolve_company_id(
     session: Session,
     *,
-    company_id: UUID | None,
+    company_id: str | None,
     employee: EmployeeRow | None = None,
     locked_company_id: str | None = None,
 ) -> str:
@@ -777,17 +803,17 @@ def _resolve_company_id(
         return locked
 
     if company_id is not None:
-        cid = str(company_id)
+        cid = coerce_company_id(company_id)
         if session.get(CompanyRow, cid) is None:
             raise DomainError("invalid_company", "Selected company does not exist.")
-        if employee is not None and employee.company_id and str(employee.company_id) != cid:
+        if employee is not None and employee.company_id and coerce_company_id(employee.company_id) != cid:
             raise DomainError(
                 "company_mismatch",
                 "Selected company does not match the employee's company.",
             )
         return cid
     if employee is not None:
-        emp_cid = str(employee.company_id) if employee.company_id else ""
+        emp_cid = coerce_company_id(employee.company_id) if employee.company_id else ""
         if emp_cid and session.get(CompanyRow, emp_cid) is not None:
             return emp_cid
     raise DomainError("invalid_company", "Company is required for offer/contract vouchers.")
@@ -809,6 +835,30 @@ def _company_profile(
     if company is None:
         raise DomainError("invalid_company", "The selected company does not exist.")
     name = sanitize_printable_field(company.name or "", limit=200)
+    name_parts = name.split(None, 1)
+    brand_primary = name_parts[0] if name_parts else name
+    brand_secondary = name_parts[1] if len(name_parts) > 1 else ""
+    letterhead = {
+        "code": company.code,
+        "currency": company.currency or "BHD",
+        "cr_no": sanitize_printable_field(
+            (getattr(company, "cr_no", None) or "").strip(), limit=40
+        ),
+        "address": sanitize_printable_field(
+            getattr(company, "address", None) or "", limit=300
+        ),
+        "po_box": sanitize_printable_field(
+            getattr(company, "po_box", None) or "", limit=120
+        ),
+        "phone": sanitize_printable_field(
+            getattr(company, "phone", None) or "", limit=60
+        ),
+        "email": sanitize_printable_field(
+            getattr(company, "email", None) or "", limit=120
+        ),
+        "brand_primary": brand_primary,
+        "brand_secondary": brand_secondary,
+    }
     resolved_ar = sanitize_printable_field(
         _resolve_company_arabic_name(name, getattr(company, "arabic_name", None)) or "",
         limit=200,
@@ -824,27 +874,13 @@ def _company_profile(
             "name": name,
             "arabic_name": name,
             "arabic_name_degraded": True,
-            "code": company.code,
-            "currency": company.currency or "BHD",
-            "cr_no": sanitize_printable_field(
-                (getattr(company, "cr_no", None) or "").strip(), limit=40
-            ),
-            "address": sanitize_printable_field(
-                getattr(company, "address", None) or "", limit=300
-            ),
+            **letterhead,
         }
     return {
         "name": name,
         "arabic_name": resolved_ar,
         "arabic_name_degraded": False,
-        "code": company.code,
-        "currency": company.currency or "BHD",
-        "cr_no": sanitize_printable_field(
-            (getattr(company, "cr_no", None) or "").strip(), limit=40
-        ),
-        "address": sanitize_printable_field(
-            getattr(company, "address", None) or "", limit=300
-        ),
+        **letterhead,
     }
 
 
@@ -890,6 +926,59 @@ def _party_from_params(
     }
 
 
+def letterhead_footer_context(company: dict[str, Any]) -> dict[str, Any]:
+    """Shared Atlas print chrome — footer lines + JSON for PDF stamp.
+
+    Used by lifecycle letters and offer/contract Focus Soft shells so every
+    HR PDF shares one letterhead contract (no third-party print designer).
+    """
+    import json
+
+    name = str(company.get("name") or "").strip()
+    parts = name.split(None, 1)
+    brand_primary = company.get("brand_primary") or (parts[0] if parts else name)
+    brand_secondary = company.get("brand_secondary")
+    if brand_secondary is None:
+        brand_secondary = parts[1] if len(parts) > 1 else ""
+
+    line1_parts: list[str] = []
+    address = str(company.get("address") or "").strip()
+    cr_no = str(company.get("cr_no") or "").strip()
+    if address:
+        line1_parts.append(f"Address: {address}")
+    if cr_no:
+        line1_parts.append(f"CR: {cr_no}")
+    line1 = " | ".join(line1_parts)
+
+    line2_parts: list[str] = []
+    po_box = str(company.get("po_box") or "").strip()
+    phone = str(company.get("phone") or "").strip()
+    email = str(company.get("email") or "").strip()
+    if po_box:
+        line2_parts.append(f"P.O.Box: {po_box}")
+    if phone:
+        line2_parts.append(f"Showroom: {phone}")
+    if email:
+        line2_parts.append(f"Email: {email}")
+    line2 = " | ".join(line2_parts)
+
+    footer_json = json.dumps(
+        {"mode": "letterhead", "line1": line1, "line2": line2, "page": True},
+        ensure_ascii=False,
+    )
+    enriched = {
+        **company,
+        "brand_primary": brand_primary,
+        "brand_secondary": brand_secondary,
+    }
+    return {
+        "company": enriched,
+        "letterhead_line1": line1,
+        "letterhead_line2": line2,
+        "letterhead_footer_json": footer_json,
+    }
+
+
 def build_context(
     *,
     company: dict[str, Any],
@@ -899,6 +988,7 @@ def build_context(
     doc_number: int | None,
     voucher_no: str | None,
     logo_src: str | None,
+    print_layout: dict[str, list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """Assemble the full Jinja context for one render."""
     title = "Offer Letter" if kind == KIND_OFFER else "Contract of Employment"
@@ -907,8 +997,9 @@ def build_context(
         if not doc_number
         else f"{VOUCHER_PREFIX[kind]}-{doc_number:04d}"
     )
+    chrome = letterhead_footer_context(company)
     return {
-        "company": company,
+        **chrome,
         "logo_src": logo_src,
         "employee": party,  # templates keep {{ employee.* }} for Focus parity
         "doc": {
@@ -922,7 +1013,20 @@ def build_context(
             "joining_date_long": params.get("joining_date_long"),
         },
         "params": params,
+        "print_layout": print_layout or {},
     }
+
+
+def _form_print_layout(
+    session: Session, *, kind: str, params: dict[str, Any]
+) -> dict[str, list[dict[str, Any]]]:
+    """Load Form Builder print layout for offer/contract (lazy to avoid import cycle)."""
+    try:
+        from airfare_management.application.hr_lifecycle import _print_layout_for
+
+        return _print_layout_for(session, kind=kind, params=params)
+    except Exception:  # pragma: no cover — form table may be absent on fresh DB
+        return {}
 
 
 def render_html(template: TemplateInfo, context: dict[str, Any]) -> str:
@@ -1210,11 +1314,103 @@ def _prepare_chromium_html(html: str) -> str:
     return prepared
 
 
-def _render_pdf_chromium(html: str) -> bytes:
-    """Print HTML to A4 PDF via headless Chrome/Edge (correct Arabic shaping)."""
-    import shutil
+def _pdf_page_is_a4(pdf_bytes: bytes, *, landscape_ok: bool = True) -> bool:
+    """True when every page MediaBox is A4 portrait or landscape (±3 pt)."""
+    try:
+        import pymupdf
+    except ImportError:  # pragma: no cover
+        return True
+    a4_w, a4_h = 595.28, 841.89
+    tol = 3.0
+    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        if doc.page_count < 1:
+            return False
+        for page in doc:
+            w, h = float(page.rect.width), float(page.rect.height)
+            portrait = abs(w - a4_w) <= tol and abs(h - a4_h) <= tol
+            landscape = abs(w - a4_h) <= tol and abs(h - a4_w) <= tol
+            if not (portrait or (landscape_ok and landscape)):
+                return False
+        return True
+    finally:
+        doc.close()
+
+
+def _render_pdf_chromium_playwright(html_path: Path) -> bytes:
+    """A4 PDF via Playwright CDP — preferCSSPageSize honors template ``@page``."""
+    from playwright.sync_api import sync_playwright
+
+    last_error: Exception | None = None
+    with sync_playwright() as p:
+        # Prefer installed Chrome/Edge channel; bare chromium as last resort.
+        for channel in ("chrome", "msedge", None):
+            browser = None
+            try:
+                if channel:
+                    browser = p.chromium.launch(channel=channel, headless=True)
+                else:
+                    browser = p.chromium.launch(headless=True)
+                page = browser.new_page()
+                page.goto(html_path.resolve().as_uri(), wait_until="load", timeout=60_000)
+                return page.pdf(
+                    prefer_css_page_size=True,
+                    print_background=True,
+                    display_header_footer=False,
+                    # Fallback if CSS omits size — still force ISO A4, not Letter.
+                    format="A4",
+                    margin={"top": "0", "right": "0", "bottom": "0", "left": "0"},
+                )
+            except Exception as exc:  # noqa: BLE001 — try next channel
+                last_error = exc
+            finally:
+                if browser is not None:
+                    browser.close()
+    raise RuntimeError(f"playwright_pdf_failed: {last_error}")
+
+
+def _render_pdf_chromium_cli(chrome: Path, html_path: Path, pdf_path: Path, profile: Path) -> bytes:
+    """Legacy headless ``--print-to-pdf`` path (respects ``@page`` on modern Chrome)."""
     import subprocess
     import time
+
+    cmd = [
+        str(chrome),
+        "--headless=new",
+        "--disable-gpu",
+        "--no-pdf-header-footer",
+        "--allow-file-access-from-files",
+        f"--user-data-dir={profile}",
+        f"--print-to-pdf={pdf_path}",
+        html_path.resolve().as_uri(),
+    ]
+    completed = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        timeout=90,
+        check=False,
+    )
+    deadline = time.time() + 15
+    while time.time() < deadline:
+        if pdf_path.exists() and pdf_path.stat().st_size > 100:
+            break
+        time.sleep(0.25)
+    if not pdf_path.exists() or pdf_path.stat().st_size < 100:
+        raise RuntimeError(
+            f"chromium_pdf_failed code={completed.returncode} "
+            f"stderr={(completed.stderr or '')[:400]}"
+        )
+    return pdf_path.read_bytes()
+
+
+def _render_pdf_chromium(html: str) -> bytes:
+    """Print HTML to A4 PDF via Chromium (correct Arabic shaping).
+
+    Prefers Playwright ``preferCSSPageSize`` so template ``@page { size: A4 }``
+    wins over Windows Letter defaults; falls back to ``--print-to-pdf``.
+    """
+    import shutil
     import uuid
 
     chrome = _find_chromium_executable()
@@ -1222,8 +1418,11 @@ def _render_pdf_chromium(html: str) -> bytes:
         raise RuntimeError("chromium_not_found")
 
     prepared = _prepare_chromium_html(html)
-    # Chrome on Windows is unreliable with %TEMP% short paths; keep work dir stable.
-    root = Path(r"C:\Airfare_Allowance\.pdf_runtime")
+    # Chrome on Windows is unreliable with %TEMP% short paths; keep work dir stable and
+    # beside the configured document store so installed servers keep it under DataDir.
+    from airfare_management.config import get_settings
+
+    root = Path(get_settings().document_root).resolve().parent / "pdf_runtime"
     root.mkdir(parents=True, exist_ok=True)
     work = root / f"job_{uuid.uuid4().hex}"
     work.mkdir(parents=True, exist_ok=True)
@@ -1233,35 +1432,26 @@ def _render_pdf_chromium(html: str) -> bytes:
         profile = work / "chrome-profile"
         profile.mkdir(parents=True, exist_ok=True)
         html_path.write_text(prepared, encoding="utf-8")
-        cmd = [
-            str(chrome),
-            "--headless=new",
-            "--disable-gpu",
-            "--no-pdf-header-footer",
-            "--allow-file-access-from-files",
-            f"--user-data-dir={profile}",
-            f"--print-to-pdf={pdf_path}",
-            html_path.resolve().as_uri(),
-        ]
-        completed = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=90,
-            check=False,
-        )
-        # Headless Chrome often returns before the PDF is fully flushed.
-        deadline = time.time() + 15
-        while time.time() < deadline:
-            if pdf_path.exists() and pdf_path.stat().st_size > 100:
-                break
-            time.sleep(0.25)
-        if not pdf_path.exists() or pdf_path.stat().st_size < 100:
-            raise RuntimeError(
-                f"chromium_pdf_failed code={completed.returncode} "
-                f"stderr={(completed.stderr or '')[:400]}"
-            )
-        return pdf_path.read_bytes()
+
+        pdf_bytes: bytes | None = None
+        try:
+            pdf_bytes = _render_pdf_chromium_playwright(html_path)
+        except Exception:
+            pdf_bytes = None
+
+        if pdf_bytes is None or len(pdf_bytes) < 100:
+            pdf_bytes = _render_pdf_chromium_cli(chrome, html_path, pdf_path, profile)
+
+        # If CLI still emitted Letter, retry Playwright once more when available.
+        if not _pdf_page_is_a4(pdf_bytes):
+            try:
+                retry = _render_pdf_chromium_playwright(html_path)
+                if len(retry) > 100 and _pdf_page_is_a4(retry):
+                    pdf_bytes = retry
+            except Exception:
+                pass
+
+        return pdf_bytes
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -1335,6 +1525,137 @@ def _extract_focus_footer_meta(html: str) -> dict[str, str]:
     }
 
 
+def _extract_letterhead_footer_meta(html: str) -> dict[str, str] | None:
+    """Atlas letterhead footer (lifecycle / corporate print) — not Focus bilingual stamp."""
+    import json
+
+    match = re.search(
+        r'<script[^>]*id=["\']letterhead-footer-meta["\'][^>]*>(.*?)</script>',
+        html,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    if not match:
+        return None
+    try:
+        raw = json.loads(match.group(1))
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(raw, dict) or raw.get("mode") != "letterhead":
+        return None
+    return {
+        "line1": sanitize_printable_field(str(raw.get("line1") or ""), limit=220),
+        "line2": sanitize_printable_field(str(raw.get("line2") or ""), limit=220),
+        "page": "1" if raw.get("page", True) else "",
+    }
+
+
+def _stamp_letterhead_footer(
+    pdf_bytes: bytes, *, footer_meta: dict[str, str]
+) -> bytes:
+    """Centered two-line Atlas letterhead footer; no Focus 'Page number :' chrome."""
+    try:
+        import pymupdf
+    except ImportError:  # pragma: no cover
+        return pdf_bytes
+
+    latin_path, _arabic_path = _focus_footer_font_paths()
+    muted = (0.420, 0.447, 0.502)  # #6b7280
+    rule = (0.820, 0.835, 0.855)  # #d1d5db
+
+    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        # Scrub leaked Focus/chrome labels and in-flow footer duplicates near bottom.
+        leak_needles = (
+            "Page number",
+            "صيغة الترقيم",
+            "Official Warning Letter ·",
+            " · Official ",
+        )
+        for page in doc:
+            dirty = False
+            for needle in leak_needles:
+                for rect in page.search_for(needle):
+                    pad = pymupdf.Rect(rect.x0 - 2, rect.y0 - 1, rect.x1 + 80, rect.y1 + 2)
+                    page.add_redact_annot(pad, fill=(1, 1, 1))
+                    dirty = True
+            if dirty:
+                page.apply_redactions()
+
+        total = doc.page_count
+        line1 = footer_meta.get("line1") or ""
+        line2 = footer_meta.get("line2") or ""
+        show_page = bool(footer_meta.get("page"))
+
+        for index, page in enumerate(doc):
+            width = page.rect.width
+            height = page.rect.height
+            # Match letterhead.html ``@page`` sides 16mm / bottom 20mm.
+            margin_x = 16.0 * 72.0 / 25.4
+            band_top = float(height) - (20.0 * 72.0 / 25.4)
+            page.draw_rect(
+                pymupdf.Rect(0, band_top, width, height),
+                color=(1, 1, 1),
+                fill=(1, 1, 1),
+                width=0,
+            )
+            page.draw_line(
+                pymupdf.Point(margin_x, band_top + 2),
+                pymupdf.Point(width - margin_x, band_top + 2),
+                color=rule,
+                width=0.4,
+            )
+
+            font_latin = "helv"
+            if latin_path is not None:
+                try:
+                    page.insert_font(fontname="ftsans", fontfile=str(latin_path))
+                    font_latin = "ftsans"
+                except Exception:  # noqa: BLE001
+                    font_latin = "helv"
+
+            y1 = band_top + 14
+            y2 = band_top + 26
+
+            def _center(
+                text: str,
+                y: float,
+                *,
+                page: Any = page,
+                width: float = width,
+                margin_x: float = margin_x,
+                font_latin: str = font_latin,
+            ) -> None:
+                if not text:
+                    return
+                try:
+                    tw = pymupdf.get_text_length(text[:220], fontname=font_latin, fontsize=6.5)
+                except Exception:  # noqa: BLE001
+                    tw = len(text) * 3.2
+                x = max(margin_x, (width - tw) / 2)
+                page.insert_text(
+                    (x, y),
+                    text[:220],
+                    fontsize=6.5,
+                    fontname=font_latin,
+                    color=muted,
+                )
+
+            _center(line1, y1)
+            if line2:
+                _center(line2, y2)
+            elif show_page:
+                page.insert_text(
+                    (width - margin_x - 36, y2),
+                    f"{index + 1} / {total}",
+                    fontsize=6.5,
+                    fontname=font_latin,
+                    color=muted,
+                )
+        return doc.tobytes()
+    finally:
+        doc.close()
+
+
 def _focus_footer_font_paths() -> tuple[Path | None, Path | None]:
     """Latin + Arabic TTF paths for footer stamps."""
     candidates = (
@@ -1383,8 +1704,7 @@ def _wrap_footer_address(addr: str, *, max_len: int = 102) -> list[str]:
     if len(cleaned) <= max_len:
         return [cleaned]
 
-    marker = " · CR "
-    # marker may use NB hyphen inside CR value only; split on · CR
+    # The CR value may contain a non-breaking hyphen; split on " · CR " only.
     split_at = cleaned.rfind(" · CR ")
     if split_at >= 0:
         base = cleaned[:split_at]
@@ -1469,7 +1789,8 @@ def _stamp_focus_page_numbers(
             height = page.rect.height
             # Align rule with Chromium content-box bottom (@page margin-bottom 32mm)
             # so dual-column side borders meet the footer line (no stub gap).
-            margin_x = 12.0 * 72.0 / 25.4
+            # Side inset matches focus_base ``margin: 12mm 14mm 32mm 14mm``.
+            margin_x = 14.0 * 72.0 / 25.4
             band_top = _focus_footer_band_top(height)
             page.draw_rect(
                 pymupdf.Rect(0, band_top, width, height),
@@ -1485,19 +1806,12 @@ def _stamp_focus_page_numbers(
             )
 
             font_latin = "helv"
-            font_arabic = "helv"
             if latin_path is not None:
                 try:
                     page.insert_font(fontname="ftsans", fontfile=str(latin_path))
                     font_latin = "ftsans"
                 except Exception:  # noqa: BLE001 — fall back to Base-14
                     font_latin = "helv"
-            if arabic_path is not None:
-                try:
-                    page.insert_font(fontname="ftar", fontfile=str(arabic_path))
-                    font_arabic = "ftar"
-                except Exception:  # noqa: BLE001
-                    font_arabic = font_latin
 
             y_co = band_top + 11
             co = meta.get("co") or ""
@@ -1597,18 +1911,29 @@ def render_pdf(html: str) -> bytes:
     """
     import logging
 
+    letterhead_meta = _extract_letterhead_footer_meta(html)
     footer_meta = _extract_focus_footer_meta(html)
-    try:
-        return _stamp_focus_page_numbers(
-            _render_pdf_chromium(html), footer_meta=footer_meta
+    render_html = html
+    if letterhead_meta is not None:
+        # Footer is stamped post-print; strip in-flow duplicate so it cannot float mid-page.
+        render_html = re.sub(
+            r'<div[^>]*\bid=["\']footer_content["\'][^>]*>.*?</div>',
+            "",
+            render_html,
+            count=1,
+            flags=re.IGNORECASE | re.DOTALL,
         )
+    try:
+        raw = _render_pdf_chromium(render_html)
     except DomainError:
         raise
     except Exception as exc:  # noqa: BLE001 — intentional engine fallback
         logging.getLogger(__name__).warning("chromium_pdf_fallback: %s", exc)
-        return _stamp_focus_page_numbers(
-            _render_pdf_xhtml2pdf(html), footer_meta=footer_meta
-        )
+        raw = _render_pdf_xhtml2pdf(html)
+
+    if letterhead_meta is not None:
+        return _stamp_letterhead_footer(raw, footer_meta=letterhead_meta)
+    return _stamp_focus_page_numbers(raw, footer_meta=footer_meta)
 
 
 def company_logo_file(branding_root: str | Path, company_id: str) -> Path | None:
@@ -1621,13 +1946,76 @@ def company_logo_file(branding_root: str | Path, company_id: str) -> Path | None
     return None
 
 
+def normalize_print_logo_bytes(payload: bytes) -> tuple[bytes, str]:
+    """Flatten logo for print/PDF: true brand colors on white paper.
+
+    Transparent PNGs flattened with ``.convert('RGB')`` (or by xhtml2pdf/ReportLab)
+    turn clear pixels black — teal logos print dark/wrong. Composite onto white,
+    drop CMYK, emit sRGB PNG. Matches Oracle HCM / Concur letterhead practice.
+    """
+    from io import BytesIO
+
+    try:
+        from PIL import Image
+    except ImportError:  # pragma: no cover
+        return payload, "image/png"
+
+    with Image.open(BytesIO(payload)) as raw:
+        im = raw
+        if im.mode == "CMYK":
+            im = im.convert("RGB")
+        elif im.mode == "P":
+            im = im.convert("RGBA")
+        elif im.mode in {"LA", "L", "PA"}:
+            im = im.convert("RGBA")
+        elif im.mode not in {"RGB", "RGBA"}:
+            im = im.convert("RGBA")
+
+        if im.mode == "RGBA":
+            # Premultiplied / transparent pixels often store RGB=(0,0,0); white paper.
+            bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
+            im = Image.alpha_composite(bg, im).convert("RGB")
+        elif im.mode != "RGB":
+            im = im.convert("RGB")
+
+        # Cap edge so letterhead stays sharp without huge embeds.
+        max_edge = 512
+        w, h = im.size
+        if max(w, h) > max_edge:
+            im = im.copy()
+            im.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+
+        out = BytesIO()
+        im.save(out, format="PNG", optimize=True)
+        return out.getvalue(), "image/png"
+
+
+def prepare_print_logo(source: Path) -> Path:
+    """Cache a print-safe RGB PNG beside the source logo (mtime-aware)."""
+    source = Path(source)
+    if not source.exists():
+        return source
+    dest = source.with_name(f"{source.stem}.print.png")
+    try:
+        if dest.exists() and dest.stat().st_mtime_ns >= source.stat().st_mtime_ns:
+            return dest
+        data, _ = normalize_print_logo_bytes(source.read_bytes())
+        dest.write_bytes(data)
+        return dest
+    except Exception:  # noqa: BLE001 — never block PDF on logo normalize
+        return source
+
+
 def resolve_company_logo_path(
     session: Session, branding_root: str | Path, company_id: str
 ) -> Path | None:
-    """Prefer disk/MSSQL company logo; fall back to Atlas letterhead asset."""
+    """Prefer disk/MSSQL company logo; fall back to Atlas letterhead asset.
+
+    Always returns a print-normalized path when possible (white-paper RGB PNG).
+    """
     existing = company_logo_file(branding_root, company_id)
     if existing is not None:
-        return existing
+        return prepare_print_logo(existing)
     company = session.get(CompanyRow, company_id)
     blob = getattr(company, "logo_data", None) if company is not None else None
     if blob:
@@ -1642,12 +2030,12 @@ def resolve_company_logo_path(
         root.mkdir(parents=True, exist_ok=True)
         destination = root / f"{company_id}{ext}"
         destination.write_bytes(bytes(blob))
-        return destination
+        return prepare_print_logo(destination)
     try:
         from airfare_management.infrastructure.documents import _ATLAS_LOGO
 
         if _ATLAS_LOGO.exists():
-            return _ATLAS_LOGO
+            return prepare_print_logo(_ATLAS_LOGO)
     except Exception:  # pragma: no cover - optional branding asset
         pass
     return None
@@ -1674,7 +2062,7 @@ def create_document(
     raw_params: dict[str, Any],
     actor: str | None,
     employee_id: UUID | None = None,
-    company_id: UUID | None = None,
+    company_id: str | None = None,
 ) -> DocumentRow:
     """Validate, render, store the PDF, and persist the Focus-style voucher."""
     template = _TEMPLATE_INDEX.get(template_key)
@@ -1747,6 +2135,7 @@ def create_document(
         doc_number=row.document_number,
         voucher_no=row.voucher_no,
         logo_src=str(logo) if logo else None,
+        print_layout=_form_print_layout(session, kind=kind, params=params),
     )
     pdf_bytes = render_pdf(render_html(template, context))
     pdf_path = root / f"{row.id}.pdf"
@@ -1764,7 +2153,7 @@ def preview_document(
     template_key: str,
     raw_params: dict[str, Any],
     employee_id: UUID | None = None,
-    company_id: UUID | None = None,
+    company_id: str | None = None,
 ) -> str:
     """Render the HTML preview without persisting anything."""
     template = _TEMPLATE_INDEX.get(template_key)
@@ -1791,6 +2180,7 @@ def preview_document(
         doc_number=None,
         voucher_no=None,
         logo_src=f"/v1/companies/{resolved_company_id}/logo" if logo else None,
+        print_layout=_form_print_layout(session, kind=kind, params=params),
     )
     if company.get("arabic_name_degraded"):
         context["preview_degrade_banner"] = (
@@ -1846,6 +2236,9 @@ def list_documents(
                 "issued_by": doc.issued_by,
                 "has_pdf": bool(doc.pdf_key),
                 "version": doc.version,
+                "loan_id": params.get("loan_id") or None,
+                "loan_code": params.get("loan_code") or None,
+                "recovery_method": params.get("recovery_method") or None,
             }
         )
     return result
@@ -1901,6 +2294,9 @@ def document_detail(session: Session, document_id: str) -> dict[str, Any]:
         "has_pdf": bool(row.pdf_key),
         "issued_at": row.issued_at.isoformat() if row.issued_at else None,
         "version": row.version,
+        "loan_id": params.get("loan_id") or None,
+        "loan_code": params.get("loan_code") or None,
+        "recovery_method": params.get("recovery_method") or None,
     }
 
 
@@ -1914,7 +2310,7 @@ def update_document(
     actor: str | None,
     if_match: int,
     employee_id: UUID | None = None,
-    company_id: UUID | None = None,
+    company_id: str | None = None,
     template_key: str | None = None,
 ) -> DocumentRow:
     """Edit an issued voucher and regenerate its PDF (keeps voucher_no)."""
@@ -1985,6 +2381,7 @@ def update_document(
         doc_number=row.document_number,
         voucher_no=row.voucher_no,
         logo_src=str(logo) if logo else None,
+        print_layout=_form_print_layout(session, kind=row.kind, params=params),
     )
     pdf_bytes = render_pdf(render_html(template, context))
     pdf_path = root / f"{row.id}.pdf"
@@ -2072,7 +2469,7 @@ def render_allocation_print_pdf(
         from airfare_management.infrastructure.documents import _ATLAS_LOGO
 
         if _ATLAS_LOGO.exists():
-            logo = _ATLAS_LOGO
+            logo = prepare_print_logo(_ATLAS_LOGO)
 
     origin = str(data.get("origin_code") or "—").upper()
     destination = str(data.get("destination_code") or "—").upper()
@@ -2108,7 +2505,15 @@ def render_allocation_print_pdf(
             excess = max(Decimal("0"), Decimal(str(ticket_amount)) - Decimal(str(entitlement)))
         except Exception:
             excess = None
-    if employee_payable is None and excess is not None:
+    if excess_option in {"SELF_PAID_FULL", "EMPLOYEE_FULL"}:
+        # Settlement excess is 0 — employee paid the fare; pot was not drawn.
+        excess = Decimal("0")
+        company_payout = Decimal("0")
+        try:
+            employee_payable = Decimal(str(ticket_amount or 0))
+        except Exception:
+            employee_payable = ticket_amount
+    elif employee_payable is None and excess is not None:
         employee_payable = excess
 
     voucher = (
@@ -2138,6 +2543,12 @@ def render_allocation_print_pdf(
             "travel_date": _allocation_date(data.get("travel_date") or data.get("as_of_date")),
             "as_of_date": _allocation_date(data.get("as_of_date") or data.get("travel_date")),
             "join_date": _allocation_date(data.get("join_date") or data.get("date_of_joining")),
+            "leave_window": (
+                f"{_allocation_date(data.get('leave_start_date'))} → "
+                f"{_allocation_date(data.get('leave_end_date'))}"
+                if data.get("leave_start_date") and data.get("leave_end_date")
+                else ""
+            ),
             "status": str(data.get("status") or "APPROVED").upper(),
             "status_ar": _allocation_status_ar(data.get("status") or "APPROVED"),
             "reporting_officer": data.get("reporting_officer") or data.get("reporting_to") or "—",

@@ -17,7 +17,7 @@ This is an employer entitlement rule, distinct from India tax-law LTA eligibilit
 Research supports deterministic cascading configuration in which local settings override
 less-specific defaults and an unspecified value inherits. ObjectStack documents explicit
 precedence and deep merge for objects with replacement for primitives [1]. The enterprise
-implementation therefore resolves: product default → company → branch → department →
+implementation therefore resolves: product default â†’ company â†’ branch â†’ department â†’
 user. Only explicitly stored keys override. Objects deep-merge, arrays and primitives
 replace, and `null` means inherit. Security controls are not user preferences; server
 policy remains authoritative.
@@ -80,13 +80,19 @@ No application feature initiates or downloads database backups.
 
 ## Sources
 
-1. ObjectStack, “Configuration Resolution”: https://protocol.objectstack.ai/docs/protocol/objectos/config-resolution
-2. Qt, “QStyledItemDelegate Class”: https://doc.qt.io/qt-6/qstyleditemdelegate.html
+1. ObjectStack, â€œConfiguration Resolutionâ€: https://protocol.objectstack.ai/docs/protocol/objectos/config-resolution
+2. Qt, â€œQStyledItemDelegate Classâ€: https://doc.qt.io/qt-6/qstyleditemdelegate.html
 3. Income-tax Act Section 10(5) overview and Rule 2B constraints:
    https://www.bajajfinserv.in/investments/section-10-5-of-the-income-tax-act
-4. Microsoft, “Temporal table usage scenarios”:
+4. Microsoft, â€œTemporal table usage scenariosâ€:
    https://learn.microsoft.com/en-us/sql/relational-databases/tables/temporal-table-usage-scenarios
-5. Microsoft, “Create a system-versioned temporal table”:
+5. Microsoft, â€œCreate a system-versioned temporal tableâ€:
    https://learn.microsoft.com/en-us/sql/relational-databases/tables/creating-a-system-versioned-temporal-table
-6. Microsoft, “Manage retention of historical data”:
+6. Microsoft, â€œManage retention of historical dataâ€:
    https://learn.microsoft.com/en-us/sql/relational-databases/tables/manage-retention-of-historical-data-in-system-versioned-temporal-tables
+
+## Dual-repo blueprint
+
+Operational directory map and migration phases: `C:\Airfare_Allowance\docs\APPLICATION_ARCHITECTURE_BLUEPRINT.md`.
+Layer import gate: `scripts/check_layer_imports.py`.
+Hot-path ports: `src/airfare_management/application/ports_hotpath.py`.

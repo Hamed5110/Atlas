@@ -16,6 +16,12 @@
     <td class="en-side"><strong>Travel Date :</strong> <span dir="ltr" class="ltr-iso">{{ allocation.travel_date }}</span></td>
     <td class="ar-side">تاريخ السفر <span dir="ltr" class="ltr-iso">{{ allocation.travel_date }}</span></td>
   </tr>
+  {% if allocation.leave_window %}
+  <tr>
+    <td class="en-side"><strong>Leave Dates :</strong> <span dir="ltr" class="ltr-iso">{{ allocation.leave_window }}</span></td>
+    <td class="ar-side">تواريخ الإجازة <span dir="ltr" class="ltr-iso">{{ allocation.leave_window }}</span></td>
+  </tr>
+  {% endif %}
   <tr>
     <td class="en-side"><strong>As of Date :</strong> <span dir="ltr" class="ltr-iso">{{ allocation.as_of_date }}</span></td>
     <td class="ar-side">اعتبارًا من <span dir="ltr" class="ltr-iso">{{ allocation.as_of_date }}</span></td>
@@ -102,9 +108,9 @@
     <td class="ar">المبلغ المستحق على الموظف</td>
   </tr>
   <tr>
-    <td>Excess / Handling</td>
+    <td>Loan / Handling</td>
     <td class="amt"><span dir="ltr" class="ltr-iso">{{ allocation.excess_fmt }} / {{ allocation.excess_option }}</span></td>
-    <td class="ar">الفائض / المعالجة</td>
+    <td class="ar">القرض / المعالجة</td>
   </tr>
   {% if allocation.loan_label and allocation.loan_label != "—" %}
   <tr>

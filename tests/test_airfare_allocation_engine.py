@@ -59,7 +59,13 @@ def _client(*, cycle_reset_basis: str = "calendar"):
     seeded = client.put(
         "/v1/settings",
         headers=headers,
-        json={"settings": {"cycle_reset_basis": cycle_reset_basis}},
+        json={
+            "settings": {
+                "cycle_reset_basis": cycle_reset_basis,
+                "entitlement_method": "calendar",
+                "max_balance_days": 720,
+            }
+        },
     )
     assert seeded.status_code == 200, seeded.text
     return client, headers
@@ -106,7 +112,7 @@ def _create_employee_with_opening(
     return employee_id
 
 
-def test_scenario_1_previous_ticket_ignores_opening_balance() -> None:
+def test_scenario_1_previous_ticket_residual_opening_balance() -> None:
     client, headers = _client()
     employee_id = _create_employee_with_opening(
         client,
@@ -130,9 +136,13 @@ def test_scenario_1_previous_ticket_ignores_opening_balance() -> None:
             "excess_option": "SELF_PAID",
             "origin_code": "KHI",
             "destination_code": "DXB",
+            "manager_whatsapp": "97335000001",
         },
     )
     assert issued.status_code == 201, issued.text
+    # Pot on 2026-01-01 is opening 50 + Jan 1 accrual 0.21; the 20 ticket draws only 20.
+    assert Decimal(str(issued.json()["final_entitlement_amount"])) == Decimal("50.21")
+    drawn = Decimal("20")
 
     preview = client.post(
         "/v1/allocations/preview",
@@ -149,11 +159,58 @@ def test_scenario_1_previous_ticket_ignores_opening_balance() -> None:
     body = preview.json()
     assert body["scenario"] == AllocationScenario.PREVIOUS_TICKET.value
     assert Decimal(body["opening_balance_days"]) == Decimal("20")
-    # Post-ticket window: opening settled; claimable = accrued since ticket (~Jan 2–11).
-    assert Decimal(body["final_entitlement_amount"]) == Decimal("2.08")
+    opening = Decimal(body["opening_balance_amount"])
+    funds = Decimal(body["total_available_funds"])
+    assert Decimal(body["final_entitlement_amount"]) == funds
+    # Ledger: opening 50 + Jan 1–11 accrual 2.29 − drawn 20 = 32.29 (unused 30.21 stays).
+    assert funds == (opening + Decimal("2.29") - drawn).quantize(Decimal("0.01"))
+    assert funds == Decimal("32.29")
     assert Decimal(body["current_year_remaining"]) == Decimal("2.08")
-    assert Decimal(body["total_available_funds"]) == Decimal("2.08")
+    # Opening display remains (not zeroed by previous_ticket scenario).
+    assert opening == Decimal("50")
+    assert any("opening balance remains" in n.lower() for n in (body.get("policy_notes") or []))
 
+
+def test_previous_ticket_capped_draw_carries_residual_opening() -> None:
+    """When the cap limits a draw, the undrawn opening stays available after the ticket."""
+    client, headers = _client()
+    employee_id = _create_employee_with_opening(
+        client,
+        headers,
+        code="SCN1-RES",
+        join_date="2020-01-01",
+        custom_rate=POLICY_150,
+        max_cap=Decimal("150"),
+        opening_days=Decimal("80"),
+        opening_amount=Decimal("200"),
+    )
+    issued = client.post(
+        "/v1/allocations/issue",
+        headers=headers,
+        json={
+            "employee_id": str(employee_id),
+            "as_of_date": "2026-01-01",
+            "requested_ticket_amount": "150",
+            "excess_option": "SELF_PAID",
+            "origin_code": "KHI",
+            "destination_code": "DXB",
+        },
+    )
+    assert issued.status_code == 201, issued.text
+    drawn = Decimal(str(issued.json()["final_entitlement_amount"]))
+    assert drawn == Decimal("150.00")
+
+    preview = client.post(
+        "/v1/allocations/preview",
+        headers=headers,
+        json={"employee_id": str(employee_id), "as_of_date": "2026-01-11"},
+    )
+    assert preview.status_code == 200, preview.text
+    body = preview.json()
+    assert body["scenario"] == AllocationScenario.PREVIOUS_TICKET.value
+    # Ledger: opening 200 + Jan 1–11 accrual 2.29 − drawn 150 = 52.29.
+    assert Decimal(body["total_available_funds"]) == Decimal("52.29")
+    assert Decimal(body["current_year_remaining"]) == Decimal("2.08")
 
 def test_scenario_2_new_joiner_ignores_opening_balance() -> None:
     client, headers = _client()
@@ -457,6 +514,7 @@ def test_run_emi_and_loan_statement_report() -> None:
             "tenure_months": 6,
             "origin_code": "BAH",
             "destination_code": "DXB",
+            "manager_approval": "HR Manager",
         },
     )
     assert issued.status_code == 201, issued.text
@@ -482,7 +540,9 @@ def test_run_emi_and_loan_statement_report() -> None:
     report = client.get("/v1/reports/detail/loan-statement", headers=headers)
     assert report.status_code == 200, report.text
     columns = report.json()["columns"]
-    assert "Employee" in columns
+    # First-class identity band: code/name (+ department/sub-section), not one blob.
+    assert "Employee Code" in columns
+    assert "Employee Name" in columns
     assert "Loan ID" in columns
     assert "Principal" in columns
     assert "Outstanding" in columns
@@ -534,6 +594,7 @@ def test_issue_creates_multiple_loans_and_emis() -> None:
                 "tenure_months": 6,
                 "origin_code": "KHI",
                 "destination_code": "DXB",
+                "manager_approval": "HR Manager",
             },
         )
         assert issued.status_code == 201, issued.text
@@ -570,6 +631,7 @@ def test_defer_loan_sets_deferred_status() -> None:
             "tenure_months": 6,
             "origin_code": "KHI",
             "destination_code": "DXB",
+            "manager_approval": "HR Manager",
         },
     )
     assert issued.status_code == 201, issued.text
@@ -587,6 +649,17 @@ def test_defer_loan_sets_deferred_status() -> None:
     assert defer.json()["status"] == "deferred"
 
 
+MSSQL_TOUCHED_SETTINGS = ("cycle_reset_basis", "entitlement_method", "max_balance_days")
+
+
+def _snapshot_settings(
+    client: TestClient, headers: dict[str, str], keys: tuple[str, ...]
+) -> dict[str, object]:
+    """Current values of ``keys`` so a test against a shared database can put them back."""
+    groups = client.get("/v1/settings", headers=headers).json()["groups"]
+    return {s["key"]: s["value"] for g in groups for s in g["settings"] if s["key"] in keys}
+
+
 def test_mssql_scenario_3_preview_persists_and_cleanup() -> None:
     """Optional MSSQL-backed test. Skips when AIRFARE_DATABASE_URL is not MSSQL."""
     settings = Settings()
@@ -601,6 +674,7 @@ def test_mssql_scenario_3_preview_persists_and_cleanup() -> None:
         settings,
     )
     headers = {"Authorization": f"Bearer {token}"}
+    saved_settings = _snapshot_settings(client, headers, MSSQL_TOUCHED_SETTINGS)
 
     employee_id: UUID | None = None
     try:
@@ -635,7 +709,12 @@ def test_mssql_scenario_3_preview_persists_and_cleanup() -> None:
         client.put(
             "/v1/settings",
             headers=headers,
-            json={"settings": {"cycle_reset_basis": "joining_date"}},
+            json={
+                "settings": {
+                    "cycle_reset_basis": "joining_date",
+                    "entitlement_method": "calendar",
+                }
+            },
         )
 
         preview = client.post(
@@ -665,6 +744,8 @@ def test_mssql_scenario_3_preview_persists_and_cleanup() -> None:
                     headers={**headers, "If-Match": str(current.json()["version"])},
                 )
                 assert deleted.status_code == 204, deleted.text
+        restored = client.put("/v1/settings", headers=headers, json={"settings": saved_settings})
+        assert restored.status_code == 200, restored.text
         sessions.kw["bind"].dispose()
 
 
@@ -702,6 +783,7 @@ def test_issue_returns_sequential_ticket_and_loan_codes() -> None:
             "tenure_months": 6,
             "origin_code": "KHI",
             "destination_code": "DXB",
+            "manager_approval": "HR Manager",
         },
     )
     assert issued.status_code == 201, issued.text
@@ -711,8 +793,10 @@ def test_issue_returns_sequential_ticket_and_loan_codes() -> None:
     assert body["loan_number"] == 1
     assert body["loan_code"] == "L-000001"
     assert "Allocation saved." in body["message"]
-    assert "Ticket T-000001 created." in body["message"]
-    assert "Loan L-000001 created." in body["message"]
+    assert "Ticket T-000001 created" in body["message"]
+    assert "Waiting for approval" in body["message"]
+    assert "L-000001" in body["message"]
+    assert body.get("status") == "submitted"
     listed = client.get("/v1/tickets", headers=headers).json()
     assert listed[0]["ticket_code"] == "T-000001"
     next_ticket = client.post(

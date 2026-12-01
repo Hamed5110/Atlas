@@ -1,0 +1,6 @@
+# AutoGen + MCP client for ATLAS remote /mcp (Streamable HTTP)
+# Research: https://www.youtube.com/watch?v=FMiVxQ7QwRU · autogen_ext.tools.mcp
+autogen-agentchat>=0.6.0
+autogen-ext[mcp,openai]>=0.6.0
+python-dotenv>=1.0.0
+httpx>=0.27.0

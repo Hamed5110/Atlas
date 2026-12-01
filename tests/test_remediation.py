@@ -70,8 +70,8 @@ def test_delete_loan_does_not_force_settled(client_and_headers) -> None:
     assert all(row["id"] != loan_id for row in rows)
 
 
-def test_loan_payment_rebuilds_schedule_from_outstanding(client_and_headers) -> None:
-    """After partial payment schedule opening balance uses outstanding."""
+def test_loan_payment_applied_against_plan(client_and_headers) -> None:
+    """A partial payment marks installment #1 paid; the EMI plan itself is unchanged."""
     client, headers = client_and_headers
     employee_id = _create_employee(client, headers)
     created = client.post(
@@ -95,7 +95,9 @@ def test_loan_payment_rebuilds_schedule_from_outstanding(client_and_headers) -> 
     assert schedule.status_code == 200
     parts = schedule.json()
     assert parts
-    assert Decimal(str(parts[0]["opening_balance"])) == Decimal("1100")
+    assert Decimal(str(parts[0]["opening_balance"])) == Decimal("1200")
+    assert parts[0]["status"] == "paid"
+    assert sum(Decimal(str(part["balance_due"])) for part in parts) == Decimal("1100")
 
 
 def test_ess_dashboard_last_ticket_uses_valid_status(client_and_headers) -> None:

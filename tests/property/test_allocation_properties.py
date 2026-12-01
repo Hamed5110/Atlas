@@ -10,6 +10,7 @@ from airfare_management.domain.services import (
     ExcessSettlementOption,
     allocation_working_days,
     settle_excess_ticket,
+    ticket_drawn_amount,
 )
 
 MONEY = st.decimals(
@@ -46,10 +47,13 @@ class TestAllocationProperties:
         )
         assert result.employee_payable >= Decimal("0")
         assert result.company_payout >= Decimal("0")
+        # Self paid settles at the counter: the gap is the employee's payable, never a
+        # stored excess (Excess Recovery chases employee_payable for SELF_PAID rows).
+        assert result.excess_cost == Decimal("0")
         if ticket <= entitlement:
-            assert result.excess_cost == Decimal("0")
+            assert result.employee_payable == Decimal("0")
         else:
-            assert result.excess_cost == ticket - entitlement
+            assert result.employee_payable == ticket - entitlement
 
     @given(
         ticket=MONEY,
@@ -59,12 +63,13 @@ class TestAllocationProperties:
     def test_no_excess_parts_sum_to_ticket(
         self, ticket: Decimal, entitlement: Decimal
     ) -> None:
-        if ticket > entitlement:
-            return
         result = settle_excess_ticket(
             ticket, entitlement, ExcessSettlementOption.SELF_PAID
         )
-        assert result.company_payout + result.employee_payable == ticket
+        # Net = airfare balance deduction + company pays + employee pays: the pot draw,
+        # company top-up, and counter payable always rebuild the fare for SELF_PAID.
+        drawn = ticket_drawn_amount(ticket, entitlement, ExcessSettlementOption.SELF_PAID)
+        assert drawn + result.company_payout + result.employee_payable == ticket
 
     @given(
         target=calendar_dates(),

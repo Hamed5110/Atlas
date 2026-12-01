@@ -3,6 +3,8 @@
 from datetime import date
 from decimal import Decimal
 
+import pytest
+
 from airfare_management.domain.services import (
     AllocationPolicy,
     RateSource,
@@ -16,9 +18,10 @@ from airfare_management.infrastructure.policy import (
 )
 
 
-def test_catalog_covers_seven_enterprise_groups() -> None:
+def test_catalog_covers_eight_enterprise_groups() -> None:
     keys = {group.key for group in SETTINGS_CATALOG}
     assert keys == {
+        "entitlement",
         "accrual",
         "vesting",
         "carry_forward",
@@ -124,13 +127,7 @@ def test_carry_forward_fixed_cap() -> None:
 
 def test_validate_setting_rejects_unknown_and_out_of_range() -> None:
     assert validate_setting("accrual_frequency", "monthly") == "monthly"
-    try:
+    with pytest.raises(ValueError):
         validate_setting("nope", 1)
-        assert False, "expected ValueError"
-    except ValueError:
-        pass
-    try:
+    with pytest.raises(ValueError):
         validate_setting("loan_interest_rate", 99)
-        assert False, "expected ValueError"
-    except ValueError:
-        pass

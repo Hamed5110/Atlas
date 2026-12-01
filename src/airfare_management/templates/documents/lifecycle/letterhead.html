@@ -9,14 +9,17 @@
     Research: @page size A4 + mm margins; table layout (not flex/grid) for print;
     break-inside:avoid on signatures; fixed label columns for alignment.
   */
+  /*
+    ATLAS A4 lifecycle — bottom 20mm matches letterhead stamp band in documents.py.
+  */
   @page {
     size: A4 portrait;
-    margin: 20mm 16mm 18mm 16mm;
+    margin: 16mm 16mm 20mm 16mm;
     @frame footer_frame {
       -pdf-frame-content: footer_content;
       left: 16mm;
       width: 178mm;
-      bottom: 6mm;
+      bottom: 4mm;
       height: 14mm;
     }
   }
@@ -41,16 +44,26 @@
   }
   .lh-table { width: 100%; border-collapse: collapse; }
   .lh-table td { vertical-align: middle; padding: 0; }
-  .lh-logo { width: 48px; padding-right: 10px; }
+  .lh-logo {
+    width: 72px;
+    padding-right: 12px;
+    vertical-align: middle;
+  }
   .lh-logo img {
-    width: 44px;
-    height: 44px;
+    width: auto;
+    height: auto;
+    max-width: 68px;
+    max-height: 56px;
+    object-fit: contain;
+    object-position: left center;
     display: block;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
   .brand-primary {
     font-size: 16pt;
     font-weight: 700;
-    color: #6b7280;
+    color: #4b5563;
     letter-spacing: 0.02em;
     line-height: 1.05;
     margin: 0;
@@ -60,6 +73,13 @@
     font-weight: 400;
     color: #9ca3af;
     letter-spacing: 0.04em;
+    margin: 2pt 0 0 0;
+  }
+  .brand-meta {
+    font-size: 8pt;
+    font-weight: 500;
+    color: #6b7280;
+    letter-spacing: 0.02em;
     margin: 2pt 0 0 0;
   }
 
@@ -361,13 +381,16 @@
       <tr>
         <td class="lh-logo">
           {% if logo_src %}
-          <img src="{{ logo_src }}" width="44" height="44" alt="" />
+          <img src="{{ logo_src }}" alt="{{ company.name or 'Company' }} logo" />
           {% endif %}
         </td>
         <td>
           <div class="brand-primary">{{ company.brand_primary or company.name }}</div>
           {% if company.brand_secondary %}
           <div class="brand-secondary">{{ company.brand_secondary }}</div>
+          {% endif %}
+          {% if company.cr_no %}
+          <div class="brand-meta">CR: {{ company.cr_no }}</div>
           {% endif %}
         </td>
       </tr>

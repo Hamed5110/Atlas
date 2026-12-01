@@ -75,8 +75,11 @@ def test_parse_focus_soft_employee_information_export() -> None:
     assert first["nationality"] == "BAHRAINI"
     assert first["pay_group"] == "New Pay Group"
     assert first["sub_section"] == "MAIN OFFICE"
-    assert first["department"] == "Atlas Transfer 1"
-    assert first["company_id"] == "11111111-1111-1111-1111-111111111111"
+    # Focus "Emp Department" is a first-class org/transfer unit, kept separate from Branch.
+    assert first["emp_department"] == "Atlas Transfer 1"
+    assert "branch" not in first  # sheet has no Branch column
+    assert first["department"] == "Atlas Transfer 1"  # Emp Department fills department when unset
+    assert first["company_id"] == "0001"
     assert "reporting_officer_id" not in first or first.get("reporting_officer_id") in (None, "")
     assert rows[1]["reporting_officer_id"] == "HASAN ABDULLA MAHMOOD"
     assert rows[1]["_row"] == 8

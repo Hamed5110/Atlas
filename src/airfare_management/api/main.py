@@ -2,35 +2,55 @@
 
 import base64
 import hashlib
+import threading
 import json
 import logging
+import mimetypes
+import re
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Generator, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
-from sqlalchemy import case, delete, func, inspect, select, text, true, update
+from sqlalchemy import case, delete, func, inspect, or_, select, text, true, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import set_committed_value
 
+import airfare_management.infrastructure.time_tracking_schema  # noqa: F401
 from airfare_management.api.dependencies import (
     Claims,
     build_authenticated,
     build_authorized,
     build_database,
 )
+from airfare_management.api.error_journal import ErrorJournal
 from airfare_management.api.error_taxonomy import classify_error_class, with_outbound_status
 from airfare_management.api.health import register_health_routes, update_operational_gauges
 from airfare_management.api.routers.reports import create_reports_router
+from airfare_management.api.schemas.report import ReportName
+from airfare_management.application.allocation_query import build_allocation_query
+from airfare_management.application.contracts import (
+    AllocationPreview,
+    AllocationQueryHandler,
+    PreviewAllocation,
+)
+from airfare_management.application.document_merge import (
+    MergePart,
+    merge_documents,
+    sniff_content_type,
+)
 from airfare_management.application.documents import (
     create_document,
     document_detail,
@@ -38,16 +58,21 @@ from airfare_management.application.documents import (
     employee_defaults,
     get_document,
     list_documents,
-    list_templates as list_document_templates,
     preview_document,
     render_allocation_print_pdf,
     update_document,
 )
+from airfare_management.application.documents import (
+    list_templates as list_document_templates,
+)
+from airfare_management.application.help_knowledge import (
+    configure_system_sources,
+    sync_help_library_background,
+)
 from airfare_management.application.hr_lifecycle import (
+    HR_FORM_KINDS,
     KIND_TITLES,
     LIFECYCLE_KINDS,
-    PRINT_ZONE_LABELS,
-    PRINT_ZONES,
     convert_mistake_fine_to_loan,
     create_form_definition,
     create_lifecycle_document,
@@ -66,40 +91,44 @@ from airfare_management.application.hr_lifecycle import (
     update_signature_status,
     upsert_db_template,
 )
-from airfare_management.application.contracts import (
-    AllocationPreview,
-    AllocationQueryHandler,
-    PreviewAllocation,
+from airfare_management.application.loan_terms import (
+    fallback_plan,
+    loan_basis,
+    plan_summary,
+    rebuild_loan_plan,
 )
+from airfare_management.application.roles import (
+    effective_access,
+    hidden_screens,
+    hidden_screens_from_acl,
+    validate_role_codes,
+)
+from airfare_management.application.system_knowledge import build_system_sources, route_catalog
+from airfare_management.application.time_tracking_ops import configure_kb_store
 from airfare_management.config import Settings, get_settings
-from airfare_management.domain.models import DomainError, ValidationError
+from airfare_management.domain.models import (
+    DomainError,
+    ValidationError,  # noqa: F401 — tickets router reads it from M.__dict__
+)
 from airfare_management.domain.services import (
-    AIRFARE_CYCLE_DAYS,
+    REPAYMENT_BASIS_EMI,
+    REPAYMENT_BASIS_TENURE,
     EntitlementScenario,
     ExcessSettlementOption,
     ExcessSettlementResult,
     LoanInstallment,
-    _anniversary_window,
     atlas_round,
     build_amortization_schedule,
-    calculate_emi,
     calculate_entitlement_scenario,
     conditional_format,
     fn_atlas_airfare_amount,
     is_loan_settlement,
     quantize_money,
+    resolve_loan_terms,
     resolve_preferences,
+    rolling_day_serial,
     settle_excess_ticket,
-)
-from airfare_management.infrastructure.backup import (
-    create_logical_backup,
-    create_native_mssql_backup,
-    list_backups,
-    prune_backups,
-    resolve_backup_file,
-    resolve_mssql_login,
-    restore_logical_backup,
-    restore_native_mssql,
+    ticket_drawn_amount,
 )
 from airfare_management.infrastructure.database import (
     AuditRow,
@@ -109,31 +138,39 @@ from airfare_management.infrastructure.database import (
     correlation_context,
     create_session_factory,
     ip_context,
+    session_context,
 )
 from airfare_management.infrastructure.documents import (
-    EMPLOYEE_COLUMNS,
+    EMPLOYEE_COLUMNS,  # noqa: F401 — read by routers via `M.EMPLOYEE_COLUMNS`
+    WorkbookError,
     build_import_template,
     build_pdf_report,
     export_workbook,
     list_import_templates,
-    parse_employee_workbook,
     parse_opening_balance_workbook,
 )
+from airfare_management.infrastructure.ops_store_schema import (
+    AiHelpChunkRow,
+    RoleDefinitionRow,
+    TtFailureKbRow,
+    WaEventLogRow,
+    WaNonceRow,
+    WaOutboxRow,
+    WaUsedTokenRow,
+)
 from airfare_management.infrastructure.policy import (
+    SETTING_MIRRORS,
     catalog_with_values,
+    global_max_payout,
     load_policy,
     policy_default_rows,
-    to_allocation_policy,
     validate_setting,
 )
+from airfare_management.infrastructure.preference_epoch import EpochPreferenceCache
 from airfare_management.infrastructure.repositories import LoanRepository
-from airfare_management.infrastructure.telemetry import (
-    PrometheusMiddleware,
-    configure_logging,
-    metrics_response,
-)
-import airfare_management.infrastructure.time_tracking_schema  # noqa: F401
 from airfare_management.infrastructure.schema import (
+    AiAgentAuditRow,
+    AiRepairLogRow,
     AttachmentRow,
     CommissionLineRow,
     CommissionVoucherRow,
@@ -143,6 +180,7 @@ from airfare_management.infrastructure.schema import (
     EssRequestRow,
     HrDocTemplateRow,
     HrFormDefinitionRow,
+    LeaveReturnRow,
     LoanInstallmentRow,
     LoanPaymentRow,
     LoanRow,
@@ -154,26 +192,43 @@ from airfare_management.infrastructure.schema import (
     ReportTemplateRow,
     TicketRow,
     UserRow,
-    AiAgentAuditRow,
-    AiRepairLogRow,
     new_id,
 )
 from airfare_management.infrastructure.security import (
     create_refresh_token,
+    decode_access_token,
     hash_password,
     hash_refresh_token,
     issue_access_token,
     verify_password,
 )
+from airfare_management.infrastructure.telemetry import (
+    PrometheusMiddleware,
+    configure_logging,
+    metrics_response,
+)
 from airfare_management.shared import correlation_id
+from airfare_management.whatsapp import events as wa_events
 
 LOGGER = logging.getLogger("airfare.api")
 from airfare_management.company_ids import (  # noqa: E402
     DEFAULT_COMPANY_ID,
     CompanyId,
     allocate_next_company_id,
+    coerce_company_id,
+    enforce_company_scope,
+    is_company_id,
     remap_legacy_default_company_id,
+    scoped_company_id,
 )
+from airfare_management.application.sod import (  # noqa: E402
+    assert_not_last_admin,
+    forbid_self_approval,
+)
+from airfare_management.application.nationality_catalog import (  # noqa: E402
+    all_nationality_seed_rows,
+)
+
 DEFAULT_LOOKUPS: tuple[tuple[str, str, str], ...] = (
     ("departments", "FIN", "Finance"),
     ("departments", "OPS", "Operations"),
@@ -182,8 +237,8 @@ DEFAULT_LOOKUPS: tuple[tuple[str, str, str], ...] = (
     ("pay_groups", "PG2", "Pay Group 2"),
     ("repair_centers", "HQ", "Head Office"),
     ("designations", "OFF", "Officer"),
-    ("nationalities", "BH", "Bahraini"),
     ("sub_sections", "GEN", "General"),
+    *all_nationality_seed_rows(),
 )
 DEFAULT_PREFERENCES: tuple[tuple[str, str], ...] = (
     ("global_company_preference_rate", "150"),
@@ -199,6 +254,7 @@ EMPLOYEE_API_FIELDS = (
     "company_id",
     "join_date",
     "department",
+    "emp_department",
     "branch",
     "email",
     "pay_group",
@@ -225,6 +281,9 @@ EMPLOYEE_API_FIELDS = (
     "contract_type",
     "origin_country",
     "employment_status",
+    "basic_salary",
+    "hra",
+    "special_duty_allowance",
     "monthly_salary",
     "probation_end_date",
     "active",
@@ -264,20 +323,26 @@ class UserCreate(ApiModel):
     username: str = Field(min_length=1, max_length=100)
     password: str = Field(min_length=12, max_length=200)
     display_name: str = Field(min_length=1, max_length=200)
-    roles: set[Literal["SYSTEM_ADMIN", "HR_MANAGER", "FINANCE_MANAGER", "EMPLOYEE"]] = Field(
-        min_length=1
+    roles: set[Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9_]{2,39}$")]] = Field(
+        min_length=1, max_length=10
     )
     employee_id: UUID | None = None
+    company_id: str | None = Field(default=None, max_length=36)
+    must_change_password: bool = False
 
 
 class UserUpdate(ApiModel):
     """Administrative user update payload."""
 
     display_name: str | None = Field(default=None, min_length=1, max_length=200)
-    roles: set[Literal["SYSTEM_ADMIN", "HR_MANAGER", "FINANCE_MANAGER", "EMPLOYEE"]] | None = None
+    roles: set[Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9_]{2,39}$")]] | None = Field(
+        default=None, min_length=1, max_length=10
+    )
     employee_id: UUID | None = None
+    company_id: str | None = Field(default=None, max_length=36)
     active: bool | None = None
     password: str | None = Field(default=None, min_length=12, max_length=200)
+    must_change_password: bool | None = None
 
 
 class CompanyCreate(ApiModel):
@@ -316,6 +381,7 @@ class EmployeeCreate(ApiModel):
     company_id: CompanyId
     join_date: date
     department: str = Field(default="", max_length=100)
+    emp_department: str = Field(default="", max_length=100)
     branch: str = Field(default="", max_length=100)
     pay_group: str = Field(default="", max_length=100)
     designation: str = Field(default="", max_length=100)
@@ -342,8 +408,12 @@ class EmployeeCreate(ApiModel):
     contract_type: str = Field(default="", max_length=40)
     origin_country: str = Field(default="", max_length=100)
     employment_status: str = Field(default="active", max_length=40)
+    basic_salary: Decimal | None = Field(default=None, ge=0)
+    hra: Decimal | None = Field(default=None, ge=0)
+    special_duty_allowance: Decimal | None = Field(default=None, ge=0)
     monthly_salary: Decimal | None = Field(default=None, ge=0)
     probation_end_date: date | None = None
+    active: bool = True
 
 
 class EmployeeUpdate(ApiModel):
@@ -351,7 +421,9 @@ class EmployeeUpdate(ApiModel):
 
     full_name: str = Field(min_length=2, max_length=200)
     join_date: date
+    company_id: CompanyId | None = None
     department: str = Field(default="", max_length=100)
+    emp_department: str = Field(default="", max_length=100)
     branch: str = Field(default="", max_length=100)
     pay_group: str | None = Field(default=None, max_length=100)
     designation: str = Field(default="", max_length=100)
@@ -378,6 +450,9 @@ class EmployeeUpdate(ApiModel):
     contract_type: str = Field(default="", max_length=40)
     origin_country: str = Field(default="", max_length=100)
     employment_status: str = Field(default="active", max_length=40)
+    basic_salary: Decimal | None = Field(default=None, ge=0)
+    hra: Decimal | None = Field(default=None, ge=0)
+    special_duty_allowance: Decimal | None = Field(default=None, ge=0)
     monthly_salary: Decimal | None = Field(default=None, ge=0)
     probation_end_date: date | None = None
     active: bool = True
@@ -435,6 +510,8 @@ class AllocationPreviewRequest(ApiModel):
     requested_ticket_amount: Decimal | None = Field(default=None, ge=0)
     excess_option: ExcessSettlementOption | None = None
     tenure_months: int | None = Field(default=None, ge=1, le=600)
+    # Fixed monthly instalment for a loan; when set it wins over tenure_months.
+    emi_amount: Decimal | None = Field(default=None, gt=0)
 
     @field_validator(
         "employee_id",
@@ -450,6 +527,7 @@ class AllocationPreviewRequest(ApiModel):
         "requested_ticket_amount",
         "excess_option",
         "tenure_months",
+        "emi_amount",
         mode="before",
     )
     @classmethod
@@ -467,6 +545,7 @@ class AllocationIssueRequest(ApiModel):
     requested_ticket_amount: Decimal = Field(ge=0)
     excess_option: ExcessSettlementOption | None = None
     tenure_months: int | None = Field(default=None, ge=1, le=600)
+    emi_amount: Decimal | None = Field(default=None, gt=0)
     origin_code: str = Field(default="ORG", min_length=3, max_length=3)
     destination_code: str = Field(default="DST", min_length=3, max_length=3)
     notes: str = Field(default="", max_length=4000)
@@ -476,11 +555,23 @@ class AllocationIssueRequest(ApiModel):
     trip_type: Literal["ROUND_TRIP", "ONE_WAY"] = "ROUND_TRIP"
     leave_start_date: date | None = None
     leave_end_date: date | None = None
+    # Required when the fare check is red under the "enforce" mode.
+    fare_reason: str = Field(default="", max_length=500)
     defer_whatsapp: bool = False
     # Opt-in notify (PeopleSoft/greytHR pattern: Save without submit/notify).
     notify_whatsapp: bool = False
+    # Pack composition for Issue & WhatsApp (one merged PDF).
+    wa_include_slip: bool = True
+    wa_include_ticket_doc: bool = True
+    wa_include_leave_doc: bool = True
+    # Explicit "All documents (merged)" pack → filename Merged-{code}.pdf
+    wa_include_merged: bool = False
+    # Approved ESS leave + ticket request this allocation fulfils.
+    ess_request_id: UUID | None = None
 
-    @field_validator("excess_option", "tenure_months", mode="before")
+    @field_validator(
+        "excess_option", "tenure_months", "emi_amount", "ess_request_id", mode="before"
+    )
     @classmethod
     def _blank_issue_to_none(cls, value: object) -> object:
         if value == "" or value is None:
@@ -534,9 +625,14 @@ class TicketWhatsAppNotifyRequest(ApiModel):
 
     manager_approval: str = Field(default="", max_length=200)
     manager_whatsapp: str = Field(default="", max_length=256)
-    manager_whatsapp_numbers: list[str] = Field(default_factory=list, max_length=2)
+    manager_whatsapp_numbers: list[str] = Field(default_factory=list, max_length=5)
     trip_type: Literal["ROUND_TRIP", "ONE_WAY"] | None = None
     purpose: Literal["issue", "update"] = "issue"
+    include_employee: bool | None = None
+    wa_include_slip: bool = True
+    wa_include_ticket_doc: bool = True
+    wa_include_leave_doc: bool = True
+    wa_include_merged: bool = False
 
 
 class AllocationPrintRequest(AllocationPreviewRequest):
@@ -564,11 +660,25 @@ class AllocationPrintRequest(AllocationPreviewRequest):
 
 
 class LoanPreviewRequest(ApiModel):
-    """Loan calculation payload."""
+    """Loan calculation payload: either a tenure (installments) or a fixed EMI amount."""
 
     principal: Decimal = Field(gt=0)
     annual_rate: Decimal = Field(ge=0, le=100)
-    installments: int = Field(gt=0, le=600)
+    installments: int | None = Field(default=None, gt=0, le=600)
+    emi_amount: Decimal | None = Field(default=None, gt=0)
+
+    @field_validator("installments", "emi_amount", mode="before")
+    @classmethod
+    def _blank_terms_to_none(cls, value: object) -> object:
+        if value == "" or value is None:
+            return None
+        return value
+
+    @model_validator(mode="after")
+    def _terms_given(self) -> "LoanPreviewRequest":
+        if self.installments is None and self.emi_amount is None:
+            raise ValueError("Enter the number of months or the EMI amount.")
+        return self
 
 
 class RunEmiRequest(ApiModel):
@@ -588,7 +698,7 @@ class TicketCreate(ApiModel):
     entitlement: Decimal = Field(ge=0)
     company_paid: Decimal = Field(ge=0)
     excess_handling: Literal[
-        "CONVERT_TO_LOAN", "COMPANY_PAID", "SELF_PAID", "ENTITLEMENT_AMOUNT"
+        "CONVERT_TO_LOAN", "COMPANY_PAID", "SELF_PAID", "SELF_PAID_FULL", "ENTITLEMENT_AMOUNT"
     ] = "SELF_PAID"
     notes: str = Field(default="", max_length=4000)
     leave_start_date: date | None = None
@@ -614,6 +724,14 @@ class TicketCreate(ApiModel):
         return self
 
 
+class LeaveReturnRequest(ApiModel):
+    """Close leave: returned to work, or employee-cancelled (will not return)."""
+
+    actual_return_date: date
+    note: str = Field(default="", max_length=500)
+    outcome: Literal["returned", "cancelled"] = "returned"
+
+
 class TicketUpdate(ApiModel):
     """Editable ticket fields (including paid corrections with loan revise)."""
 
@@ -622,20 +740,33 @@ class TicketUpdate(ApiModel):
     destination_code: str = Field(min_length=3, max_length=3)
     ticket_cost: Decimal = Field(ge=0)
     entitlement: Decimal = Field(ge=0)
-    company_paid: Decimal = Field(ge=0)
+    # Ignored on update — the settlement engine recomputes company_paid/company_payout.
+    # Optional so clients stop having to echo a misleading value.
+    company_paid: Decimal = Field(default=Decimal("0"), ge=0)
     excess_handling: Literal[
-        "CONVERT_TO_LOAN", "COMPANY_PAID", "SELF_PAID", "ENTITLEMENT_AMOUNT", "LOAN"
+        "CONVERT_TO_LOAN",
+        "COMPANY_PAID",
+        "SELF_PAID",
+        "SELF_PAID_FULL",
+        "ENTITLEMENT_AMOUNT",
+        "LOAN",
     ] = "SELF_PAID"
     notes: str = Field(default="", max_length=4000)
     tenure_months: int | None = Field(default=None, ge=1, le=600)
+    emi_amount: Decimal | None = Field(default=None, gt=0)
     leave_start_date: date | None = None
     leave_end_date: date | None = None
     manager_approval: str = Field(default="", max_length=200)
     manager_whatsapp: str = Field(default="", max_length=256)
     manager_whatsapp_numbers: list[str] = Field(default_factory=list, max_length=5)
     notify_whatsapp: bool = False
+    # WhatsApp pack parts (SAP-style user control — only checked docs are merged).
+    wa_include_slip: bool = True
+    wa_include_ticket_doc: bool = True
+    wa_include_leave_doc: bool = True
+    wa_include_merged: bool = False
 
-    @field_validator("leave_start_date", "leave_end_date", mode="before")
+    @field_validator("leave_start_date", "leave_end_date", "emi_amount", mode="before")
     @classmethod
     def _blank_ticket_leave(cls, value: object) -> object:
         if value == "" or value is None:
@@ -670,9 +801,34 @@ class TicketUpdate(ApiModel):
 
 
 class StatusChange(ApiModel):
-    """Workflow status transition payload."""
+    """Ticket workflow transition.
+
+    Stages (display): Draft → Waiting for approval → Waiting for payment → Paid.
+    Reject requires a reason (approval-management best practice).
+    """
 
     status: Literal["draft", "submitted", "approved", "rejected", "paid"]
+    reason: str = Field(default="", max_length=500)
+
+    @model_validator(mode="after")
+    def _reason_for_rejection(self) -> "StatusChange":
+        if self.status == "rejected" and not self.reason.strip():
+            raise ValueError("Give a reason when rejecting a ticket.")
+        return self
+
+
+class EssStatusChange(ApiModel):
+    """ESS decision: a rejection must say why; the employee is told on WhatsApp."""
+
+    status: Literal["approved", "rejected", "paid"]
+    reason: str = Field(default="", max_length=500)
+    notify_whatsapp: bool = True
+
+    @model_validator(mode="after")
+    def _reason_for_rejection(self) -> "EssStatusChange":
+        if self.status == "rejected" and not self.reason.strip():
+            raise ValueError("Give a reason when rejecting a request.")
+        return self
 
 
 class LoanCreate(LoanPreviewRequest):
@@ -683,12 +839,38 @@ class LoanCreate(LoanPreviewRequest):
     first_due_date: date
 
 
+class OpeningLoanCreate(LoanPreviewRequest):
+    """A loan that already exists: original amount, and how much has been recovered."""
+
+    employee_id: UUID
+    already_paid: Decimal = Field(default=Decimal("0"), ge=0)
+    first_due_date: date
+    as_of: date | None = None
+
+
 class PaymentCreate(ApiModel):
     """Loan recovery posting payload."""
 
     amount: Decimal = Field(gt=0)
     paid_on: date
     reference: str = Field(default="", max_length=100)
+
+
+class LoanPaymentEdit(ApiModel):
+    """Correction of a paid EMI; the reason is kept in the audit log."""
+
+    amount: Decimal = Field(gt=0)
+    paid_on: date
+    reference: str = Field(default="", max_length=100)
+    reason: str = Field(min_length=3, max_length=300)
+    version: int = Field(ge=1)
+
+
+class LoanPaymentDelete(ApiModel):
+    """Removal of a paid EMI; the reason is kept in the audit log."""
+
+    reason: str = Field(min_length=3, max_length=300)
+    version: int = Field(ge=1)
 
 
 class LoanDeferRequest(ApiModel):
@@ -698,11 +880,25 @@ class LoanDeferRequest(ApiModel):
 
 
 class LoanRestructureRequest(ApiModel):
-    """Replacement terms for a current loan balance."""
+    """Replacement terms for a current loan balance (tenure or fixed EMI)."""
 
     annual_rate: Decimal = Field(ge=0, le=100)
-    installments: int = Field(gt=0, le=600)
+    installments: int | None = Field(default=None, gt=0, le=600)
+    emi_amount: Decimal | None = Field(default=None, gt=0)
     first_due_date: date
+
+    @field_validator("installments", "emi_amount", mode="before")
+    @classmethod
+    def _blank_terms_to_none(cls, value: object) -> object:
+        if value == "" or value is None:
+            return None
+        return value
+
+    @model_validator(mode="after")
+    def _terms_given(self) -> "LoanRestructureRequest":
+        if self.installments is None and self.emi_amount is None:
+            raise ValueError("Enter the number of months or the EMI amount.")
+        return self
 
 
 class BulkSettlementItem(ApiModel):
@@ -739,6 +935,76 @@ class PreferenceUpsert(ApiModel):
     is_locked: bool = False
 
 
+class AllocationWhatsAppPolicyRequest(ApiModel):
+    """Operator rules for allocation WhatsApp recipients + silent single-PDF pack."""
+
+    attachment_mode: Literal["single_pack", "slip_only"] = "single_pack"
+    send_text: bool = True
+    caption_style: Literal["short", "detailed"] = "detailed"
+    include_employee: bool = True
+
+
+HELP_ASK_COOLDOWN_SECONDS = 3.0
+
+
+class HelpTurn(ApiModel):
+    """One earlier question/answer of the same help conversation (for follow-ups)."""
+
+    question: str = Field(min_length=1, max_length=500)
+    answer: str = Field(default="", max_length=2000)
+
+
+class HelpQuestion(ApiModel):
+    """Help-assistant question from any signed-in user."""
+
+    question: str = Field(min_length=2, max_length=500)
+    style: Literal["simple", "steps", "detailed", "example"] | None = None
+    history: list[HelpTurn] = Field(default_factory=list, max_length=3)
+
+
+class HelpFeedback(ApiModel):
+    """Was the assistant's answer helpful? References the stored answer, never client text."""
+
+    answer_id: str = Field(min_length=1, max_length=36)
+    helpful: bool
+    note: str = Field(default="", max_length=500)
+
+
+class MyPreferenceUpsert(ApiModel):
+    """Self-service preference; only appearance keys are user-writable.
+
+    ``ui.theme`` holds a theme id; ``ui.locale`` is ``en`` or ``ar``; ``report.view.<report>`` holds a saved report
+    layout as ``<standard|grouped|summary|share|ranked|calendar>:<group column index>:<hide zero 0|1>``;
+    ``report.range.<report>`` holds the last-used period: a relative preset name,
+    ``fiscal_year:<yyyy>`` or ``custom:<from>:<to>`` (ISO dates, either may be empty).
+    """
+
+    preference_key: str = Field(
+        max_length=80, pattern=r"^(ui\.(theme|locale)|report\.(view|range)\.[a-z0-9-]{1,60})$"
+    )
+    value: str | None = Field(default=None, max_length=50)
+
+    @model_validator(mode="after")
+    def _value_matches_key(self) -> "MyPreferenceUpsert":
+        if self.value is None:
+            return self
+        if self.preference_key == "ui.theme":
+            pattern = r"^[a-z0-9-]+$"
+        elif self.preference_key == "ui.locale":
+            pattern = r"^(en|ar)$"
+        elif self.preference_key.startswith("report.range."):
+            pattern = (
+                r"^(all|today|yesterday|this_week|last_week|this_month|last_month|this_quarter"
+                r"|last_quarter|this_year|ytd|last_year|fiscal_year:\d{4}"
+                r"|custom:(\d{4}-\d{2}-\d{2})?:(\d{4}-\d{2}-\d{2})?)$"
+            )
+        else:
+            pattern = r"^(standard|grouped|summary|share|ranked|calendar):\d{1,2}:[01]$"
+        if not re.fullmatch(pattern, self.value):
+            raise ValueError("Invalid value for this preference.")
+        return self
+
+
 class LookupUpsert(ApiModel):
     """Reference lookup creation payload."""
 
@@ -768,7 +1034,11 @@ class RateUpdate(ApiModel):
 
 
 class EssRequestCreate(ApiModel):
-    """Employee self-service airfare request."""
+    """Employee self-service leave + air ticket request.
+
+    Leave from/to are both inclusive (leave days = to - from + 1). A return trip may
+    carry the return flight date; a one-way trip never does.
+    """
 
     employee_id: UUID
     request_type: Literal["airfare", "ticket", "loan"]
@@ -776,6 +1046,50 @@ class EssRequestCreate(ApiModel):
     origin_code: str = Field(min_length=3, max_length=3)
     destination_code: str = Field(min_length=3, max_length=3)
     notes: str = Field(default="", max_length=4000)
+    trip_type: Literal["ROUND_TRIP", "ONE_WAY"] = "ROUND_TRIP"
+    return_date: date | None = None
+    leave_start_date: date | None = None
+    leave_end_date: date | None = None
+    # Tell the approver (reporting officer, else HR WhatsApp) a request is waiting.
+    notify_whatsapp: bool = True
+
+    @field_validator("trip_type", mode="before")
+    @classmethod
+    def _ess_trip_type_upper(cls, value: object) -> object:
+        if value is None or value == "":
+            return "ROUND_TRIP"
+        return str(value).strip().upper()
+
+    @field_validator("return_date", "leave_start_date", "leave_end_date", mode="before")
+    @classmethod
+    def _ess_blank_dates(cls, value: object) -> object:
+        if value == "" or value is None:
+            return None
+        return value
+
+    @model_validator(mode="after")
+    def _ess_dates_consistent(self) -> "EssRequestCreate":
+        start = self.leave_start_date
+        end = self.leave_end_date
+        if (start is None) != (end is None):
+            raise ValueError("Leave from and Leave to must be provided together.")
+        if start is not None and end is not None and end < start:
+            raise ValueError("Leave to cannot be before Leave from.")
+        if (
+            self.trip_type == "ROUND_TRIP"
+            and self.return_date is not None
+            and self.return_date < self.travel_date
+        ):
+            raise ValueError("Return date cannot be before the departure date.")
+        return self
+
+
+class EssRequestUpdate(EssRequestCreate):
+    """Edit a submitted or approved (not yet ticketed) request; the employee cannot change."""
+
+    # CR: default edit Save must NOT notify — "Save & WhatsApp" is the explicit opt-in.
+    # (Create keeps notify_whatsapp=True: submitting a new request is a material event.)
+    notify_whatsapp: bool = False
 
 
 class ExpenseAnomalyRequest(ApiModel):
@@ -824,16 +1138,7 @@ class ReportTemplateCreate(ApiModel):
 
     code: str = Field(min_length=1, max_length=60, pattern=r"^[A-Za-z0-9_-]+$")
     title: str = Field(min_length=1, max_length=200)
-    dataset: Literal[
-        "employee-master",
-        "opening-balances",
-        "entitlements",
-        "ticket-register",
-        "loan-outstanding",
-        "loan-statement",
-        "liability-projections",
-        "excess-recovery",
-    ]
+    dataset: ReportName
     definition: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -858,9 +1163,11 @@ class EmployeeImportCommitRow(ApiModel):
     row: int = Field(ge=1)
     code: str = Field(min_length=1, max_length=30, pattern=r"^[A-Za-z0-9_-]+$")
     full_name: str = Field(min_length=2, max_length=200)
-    company_id: CompanyId
+    # Accept Focus Soft company names; commit resolves/creates the company master.
+    company_id: str = Field(min_length=1, max_length=200)
     join_date: date
     department: str = Field(default="", max_length=100)
+    emp_department: str = Field(default="", max_length=100)
     branch: str = Field(default="", max_length=100)
     pay_group: str = Field(default="", max_length=100)
     designation: str = Field(default="", max_length=100)
@@ -886,6 +1193,9 @@ class EmployeeImportCommitRow(ApiModel):
     contract_type: str = Field(default="", max_length=40)
     origin_country: str = Field(default="", max_length=100)
     employment_status: str = Field(default="active", max_length=40)
+    basic_salary: Decimal | None = Field(default=None, ge=0)
+    hra: Decimal | None = Field(default=None, ge=0)
+    special_duty_allowance: Decimal | None = Field(default=None, ge=0)
     monthly_salary: Decimal | None = Field(default=None, ge=0)
     probation_end_date: date | None = None
     selected: bool = True
@@ -900,12 +1210,15 @@ class EmployeeImportCommit(ApiModel):
 class OpeningBalanceImportCommitRow(ApiModel):
     """One opening-balance row selected for import."""
 
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
     row: int = Field(ge=1)
     employee_code: str = Field(min_length=1, max_length=30)
     employee_id: UUID
     balance_year: int = Field(ge=2000, le=2200)
-    opening_days: Decimal = Field(ge=0, le=60)
-    paid_days: Decimal = Field(default=Decimal("0"), ge=0, le=60)
+    # Upper bound is Settings max_balance_days, enforced by the import preview.
+    opening_days: Decimal = Field(ge=0)
+    paid_days: Decimal = Field(default=Decimal("0"), ge=0)
     opening_amount: Decimal = Field(ge=0)
     maximum_payout: Decimal = Field(ge=0)
     selected: bool = True
@@ -1032,6 +1345,18 @@ LifecycleKind = Literal[
     "disciplinary_notice",
     "promotion_notice",
     "mistake_with_fine",
+]
+
+HrFormKind = Literal[
+    "warning_letter",
+    "salary_increment",
+    "experience_certificate",
+    "relieving_certificate",
+    "disciplinary_notice",
+    "promotion_notice",
+    "mistake_with_fine",
+    "offer_letter",
+    "contract",
 ]
 
 
@@ -1179,7 +1504,7 @@ class HrFormFieldPayload(ApiModel):
 
 
 class HrFormCreateRequest(ApiModel):
-    kind: LifecycleKind
+    kind: HrFormKind
     name: str = Field(min_length=1, max_length=200)
     description: str = Field(default="", max_length=1000)
     fields: list[HrFormFieldPayload] = Field(default_factory=list)
@@ -1227,6 +1552,25 @@ class BackupRestoreRequest(ApiModel):
     confirm: Literal["RESTORE_CONFIRM"]
 
 
+class BackupRootRequest(ApiModel):
+    """Set the on-disk backup catalog folder (AIRFARE_BACKUP_ROOT)."""
+
+    path: str = Field(min_length=1, max_length=500)
+
+
+class BackupBrowseFolderRequest(ApiModel):
+    """Create a subfolder while browsing the backup path picker."""
+
+    parent: str = Field(min_length=1, max_length=500)
+    name: str = Field(min_length=1, max_length=80)
+
+
+class BackupRevealRequest(ApiModel):
+    """Open a folder in the OS file manager."""
+
+    path: str = Field(min_length=1, max_length=500)
+
+
 TemplateName = Literal[
     "employees",
     "commissions",
@@ -1252,6 +1596,55 @@ def _row(row: object, *fields: str) -> dict[str, Any]:
     return {field: getattr(row, field) for field in fields}
 
 
+USER_API_FIELDS = (
+    "id",
+    "username",
+    "display_name",
+    "roles",
+    "active",
+    "employee_id",
+    "company_id",
+    "last_login_at",
+    "failed_login_count",
+    "locked_until",
+    "must_change_password",
+)
+
+
+def _user_row(item: UserRow) -> dict[str, Any]:
+    return _row(item, *USER_API_FIELDS)
+
+
+def _iam_user_audit(
+    session: Session,
+    *,
+    actor_id: str,
+    action: str,
+    user_id: str,
+    changes: dict[str, Any],
+) -> None:
+    session.add(
+        AuditRow(
+            occurred_at=datetime.now(UTC),
+            actor_id=actor_id,
+            action=action,
+            entity_type="user",
+            entity_id=user_id,
+            changes=changes,
+        )
+    )
+
+
+def _validate_user_company_id(session: Session, company_id: str | None) -> str | None:
+    if company_id is None or not str(company_id).strip():
+        return None
+    cid = coerce_company_id(company_id)
+    company = session.get(CompanyRow, cid)
+    if company is None or company.deleted_at is not None:
+        raise DomainError("validation_error", f"Unknown company: {cid}.")
+    return cid
+
+
 def _with_employee_fields(body: dict[str, Any], employee: EmployeeRow | None) -> dict[str, Any]:
     """Attach human-readable employee fields used by HCM list + allocation print preview."""
     if employee is None:
@@ -1263,6 +1656,7 @@ def _with_employee_fields(body: dict[str, Any], employee: EmployeeRow | None) ->
         body.setdefault("department", None)
         body.setdefault("designation", None)
         body.setdefault("pay_group", None)
+        body.setdefault("sub_section", None)
         body.setdefault("join_date", None)
         return body
     body["employee_code"] = employee.code
@@ -1273,6 +1667,7 @@ def _with_employee_fields(body: dict[str, Any], employee: EmployeeRow | None) ->
     body["department"] = employee.department
     body["designation"] = employee.designation
     body["pay_group"] = employee.pay_group
+    body["sub_section"] = getattr(employee, "sub_section", None) or ""
     body["join_date"] = employee.join_date.isoformat() if employee.join_date else None
     return body
 
@@ -1311,6 +1706,82 @@ def _ticket_display(ticket: TicketRow) -> dict[str, Any]:
     }
 
 
+LIVE_TICKET_STATUSES = ("draft", "submitted", "approved", "paid")
+
+
+def _assert_no_same_date_ticket(
+    session: Session,
+    employee_id: UUID | str,
+    travel_date: date,
+    exclude_ticket_id: str | None = None,
+) -> None:
+    """One live ticket per employee per travel date (rejected tickets do not count)."""
+    query = select(TicketRow).where(
+        TicketRow.employee_id == UUID(str(employee_id)),
+        TicketRow.travel_date == travel_date,
+        TicketRow.deleted_at.is_(None),
+        TicketRow.status.in_(LIVE_TICKET_STATUSES),
+    )
+    if exclude_ticket_id is not None:
+        query = query.where(TicketRow.id != str(exclude_ticket_id))
+    existing = session.scalars(query.limit(1)).first()
+    if existing is not None:
+        label = existing.ticket_code or "another ticket"
+        raise DomainError(
+            "duplicate_travel_date",
+            f"This employee already has {label} ({existing.status}) on "
+            f"{travel_date:%d %b %Y}. Only one ticket per employee per travel date is "
+            "allowed; edit that ticket or choose a different date.",
+        )
+
+
+def _assert_ticket_date_order(
+    session: Session,
+    employee_id: UUID | str,
+    travel_date: date,
+    *,
+    exclude_ticket_id: str | None = None,
+    previous_date: date | None = None,
+) -> None:
+    """Keep each employee's live tickets in travel-date order (rejected tickets do not count).
+
+    A new ticket must be dated after the latest live ticket; an earlier date is only
+    possible once the later ticket is deleted. An edit (``previous_date`` given) may
+    move a ticket's date but not past another live ticket.
+    """
+    query = select(TicketRow).where(
+        TicketRow.employee_id == UUID(str(employee_id)),
+        TicketRow.deleted_at.is_(None),
+        TicketRow.status.in_(LIVE_TICKET_STATUSES),
+    )
+    if exclude_ticket_id is not None:
+        query = query.where(TicketRow.id != str(exclude_ticket_id))
+    if previous_date is None:
+        query = query.where(TicketRow.travel_date >= travel_date)
+    else:
+        low, high = sorted((previous_date, travel_date))
+        query = query.where(TicketRow.travel_date >= low, TicketRow.travel_date <= high)
+    blocking = session.scalars(
+        query.order_by(TicketRow.travel_date.desc(), TicketRow.created_at.desc()).limit(1)
+    ).first()
+    if blocking is None:
+        return
+    label = blocking.ticket_code or "another ticket"
+    if previous_date is None:
+        raise DomainError(
+            "ticket_date_before_latest",
+            f"This employee already has {label} ({blocking.status}) on "
+            f"{blocking.travel_date:%d %b %Y}. A new ticket must be dated after the latest "
+            "ticket; to enter an earlier date, delete the later ticket first.",
+        )
+    raise DomainError(
+        "ticket_date_crosses_ticket",
+        f"Moving this ticket to {travel_date:%d %b %Y} would pass {label} "
+        f"({blocking.status}) on {blocking.travel_date:%d %b %Y}. Tickets must stay in "
+        "travel-date order; delete the other ticket first.",
+    )
+
+
 def _loan_display(loan: LoanRow | None) -> dict[str, Any]:
     """Public sequential loan identifiers shown in the UI."""
     if loan is None:
@@ -1321,6 +1792,8 @@ def _loan_display(loan: LoanRow | None) -> dict[str, Any]:
             "loan_status": None,
             "loan_version": None,
             "loan_outstanding": None,
+            "loan_repayment_basis": None,
+            "loan_emi": None,
         }
     return {
         "loan_id": loan.id,
@@ -1329,6 +1802,8 @@ def _loan_display(loan: LoanRow | None) -> dict[str, Any]:
         "loan_status": loan.status,
         "loan_version": loan.version,
         "loan_outstanding": loan.outstanding,
+        "loan_repayment_basis": loan_basis(loan),
+        "loan_emi": loan.monthly_installment,
     }
 
 
@@ -1398,29 +1873,50 @@ def _create_loan_from_settlement(
     if principal <= 0:
         return None
     rate = getattr(policy, "loan_interest_rate", Decimal("0")) or Decimal("0")
-    due = _first_of_next_month(ticket.travel_date)
-    loan = LoanRow(
+    return _new_settlement_loan(
+        session,
         employee_id=ticket.employee_id,
-        source_ticket_id=ticket.id,
+        ticket_id=ticket.id,
+        principal=principal,
+        rate=rate,
+        settlement=settlement,
+        first_due=_first_of_next_month(ticket.travel_date),
+    )
+
+
+def _new_settlement_loan(
+    session: Session,
+    *,
+    employee_id: UUID,
+    ticket_id: str,
+    principal: Decimal,
+    rate: Decimal,
+    settlement: ExcessSettlementResult,
+    first_due: date,
+) -> LoanRow:
+    """Persist a ticket recovery loan and its plan, honouring a fixed EMI choice."""
+    fixed = settlement.emi if settlement.repayment_basis == REPAYMENT_BASIS_EMI else None
+    terms = resolve_loan_terms(
+        principal, rate, installments=settlement.tenure_months, fixed_payment=fixed
+    )
+    loan = LoanRow(
+        employee_id=employee_id,
+        source_ticket_id=ticket_id,
         principal=principal,
         annual_rate=rate,
-        installments=settlement.tenure_months,
-        monthly_installment=quantize_money(
-            calculate_emi(principal, rate, settlement.tenure_months)
-        ),
+        installments=terms.installments,
+        monthly_installment=terms.payment,
+        repayment_basis=terms.basis,
         outstanding=principal,
         status="active",
-        first_due_date=due,
+        first_due_date=first_due,
     )
     session.add(loan)
     session.flush()
     LoanRepository(session).replace_schedule(
         loan.id,
         build_amortization_schedule(
-            principal,
-            rate,
-            settlement.tenure_months,
-            loan.first_due_date,
+            principal, rate, terms.installments, first_due, payment=terms.payment
         ),
     )
     return loan
@@ -1442,19 +1938,27 @@ def _ticket_recovery_changed(
         return True
     if settlement.loan_principal is None or settlement.tenure_months is None:
         return True
-    return (
-        quantize_money(settlement.loan_principal) != quantize_money(linked_loan.principal)
-        or settlement.tenure_months != linked_loan.installments
-    )
+    if quantize_money(settlement.loan_principal) != quantize_money(linked_loan.principal):
+        return True
+    wanted_basis = settlement.repayment_basis or REPAYMENT_BASIS_TENURE
+    if wanted_basis != loan_basis(linked_loan):
+        return True
+    if wanted_basis == REPAYMENT_BASIS_EMI:
+        return quantize_money(settlement.emi or Decimal("0")) != quantize_money(
+            linked_loan.monthly_installment
+        )
+    return settlement.tenure_months != linked_loan.installments
 
 
 def _allocation_saved_message(ticket: TicketRow, loan: LoanRow | None) -> str:
     """Build the Issue success banner text."""
     ticket_label = ticket.ticket_code or "ticket"
-    parts = [f"Allocation saved. Ticket {ticket_label} created."]
+    parts = [
+        f"Allocation saved. Ticket {ticket_label} created — Waiting for approval.",
+    ]
     if loan is not None:
         loan_label = loan.loan_code or "loan"
-        parts.append(f"Loan {loan_label} created.")
+        parts.append(f"Loan {loan_label} staged (activates with approval).")
     if ticket.excess_handling:
         parts.append(f"Excess option: {ticket.excess_handling}.")
     return " ".join(parts)
@@ -1475,8 +1979,47 @@ def _strip_wa_emoji(text: str) -> str:
     ).strip()
 
 
-MAX_WHATSAPP_RECIPIENTS = 2
+# Managers + employee master number (deduped). Cap keeps Evolution fan-out sane.
+MAX_WHATSAPP_RECIPIENTS = 5
 WA_MULTI_SEND_DELAY_SEC = 1.2
+
+# Dedupe guard (CR: no-duplicate notify) — in-memory TTL fingerprint log so edit
+# storms, double-clicks and retry loops never blast the same WhatsApp twice.
+# Fingerprint = purpose + external_id + normalized number + body/caption hash.
+WA_DEDUPE_TTL_SEC = 600.0
+_WA_DEDUPE_LOCK = threading.Lock()
+_WA_SEND_LOG: dict[str, float] = {}
+
+
+def _wa_dedupe_fingerprint(
+    *, purpose: str, external_id: str, number: str, text: str, caption: str, filename: str
+) -> str:
+    body_hash = hashlib.sha256(f"{text}\n{caption}\n{filename}".encode("utf-8")).hexdigest()[:16]
+    raw = f"{purpose}|{external_id}|{number}|{body_hash}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _wa_dedupe_check(fingerprint: str, *, now: float | None = None) -> bool:
+    """True when this fingerprint was already sent within the TTL window."""
+    ts = time.time() if now is None else now
+    with _WA_DEDUPE_LOCK:
+        # Opportunistic sweep so the map stays small.
+        for key, stamp in list(_WA_SEND_LOG.items()):
+            if ts - stamp > WA_DEDUPE_TTL_SEC:
+                _WA_SEND_LOG.pop(key, None)
+        seen = _WA_SEND_LOG.get(fingerprint)
+        return seen is not None and ts - seen <= WA_DEDUPE_TTL_SEC
+
+
+def _wa_dedupe_mark(fingerprint: str, *, now: float | None = None) -> None:
+    with _WA_DEDUPE_LOCK:
+        _WA_SEND_LOG[fingerprint] = time.time() if now is None else now
+
+
+def _reset_wa_dedupe_log() -> None:
+    """Test hook: clear the dedupe window."""
+    with _WA_DEDUPE_LOCK:
+        _WA_SEND_LOG.clear()
 
 
 def _normalize_wa_digits(value: object) -> str:
@@ -1514,9 +2057,127 @@ def _parse_whatsapp_recipients(
     return found
 
 
-def _trip_type_label(trip_type: str | None) -> str:
+def _resolve_reporting_officer_row(
+    session: Session | None, employee: EmployeeRow | None
+) -> EmployeeRow | None:
+    """Resolve the Reporting-to employee master row (UUID or code)."""
+    if session is None or employee is None or not getattr(employee, "reporting_officer_id", None):
+        return None
+    officer_key = str(employee.reporting_officer_id).strip()
+    if not officer_key:
+        return None
+    officer = None
+    try:
+        officer = session.scalar(
+            select(EmployeeRow).where(
+                EmployeeRow.id == UUID(officer_key),
+                EmployeeRow.deleted_at.is_(None),
+            )
+        )
+    except (ValueError, TypeError):
+        officer = None
+    if officer is None:
+        officer = session.scalar(
+            select(EmployeeRow).where(
+                EmployeeRow.code == officer_key,
+                EmployeeRow.deleted_at.is_(None),
+            )
+        )
+    return officer
+
+
+def _resolve_allocation_wa_recipients(
+    *,
+    manager_sources: Sequence[str | Sequence[str] | None],
+    employee: EmployeeRow | None,
+    session: Session | None = None,
+    include_employee: bool | None = None,
+) -> dict[str, Any]:
+    """Resolve WhatsApp fan-out from Employee Master + Settings lists.
+
+    Source-of-truth matrix (IQ200 / true mode):
+    - **Reporting manager** → Employee Master ``Reporting to`` row + that
+      manager's ``whatsapp_mobile`` (always; never Settings).
+    - **Traveller** → employee master ``whatsapp_mobile`` only (policy gate).
+    - **HR / MD** → Settings ``whatsapp_hr_recipients`` / ``whatsapp_md_recipients``
+      (legacy TT HR + ``whatsapp_default_recipients`` remain fallbacks via
+      ``load_wa_distribution``).
+    - **Settings manager list** → optional org-wide extras (not the Reporting
+      manager role).
+    - Free-typed ``manager_whatsapp`` → one-off extras only.
+
+    Fan-out order: reporting officer (master) → Settings managers → HR → MD →
+    employee master → typed one-offs.
+    """
+    from airfare_management.application.allocation_whatsapp import (
+        load_allocation_wa_policy,
+        load_wa_distribution,
+    )
+
+    policy = load_allocation_wa_policy(session)
+    include = policy.include_employee if include_employee is None else bool(include_employee)
+    typed = _parse_whatsapp_recipients(*manager_sources)
+    distribution = load_wa_distribution(
+        session, company_id=getattr(employee, "company_id", None) if employee else None
+    )
+    settings_managers = list(distribution.managers)
+    hr_nums = list(distribution.hr)
+    md_nums = list(distribution.md)
+    officer = _resolve_reporting_officer_row(session, employee)
+    officer_nums = _parse_whatsapp_recipients(
+        getattr(officer, "whatsapp_mobile", "") or "" if officer is not None else ""
+    )
+    employee_nums: list[str] = []
+    if include and employee is not None:
+        employee_nums = _parse_whatsapp_recipients(getattr(employee, "whatsapp_mobile", "") or "")
+    uncapped = _parse_whatsapp_recipients(
+        officer_nums,
+        settings_managers,
+        hr_nums,
+        md_nums,
+        employee_nums,
+        typed,
+        max_recipients=64,
+    )
+    recipients = uncapped[:MAX_WHATSAPP_RECIPIENTS]
+    capped = len(uncapped) > MAX_WHATSAPP_RECIPIENTS
+    return {
+        "recipients": recipients,
+        "recipients_total": len(uncapped),
+        "recipients_capped": capped,
+        "recipients_cap_warning": (
+            f"Only the first {MAX_WHATSAPP_RECIPIENTS} WhatsApp numbers will be messaged "
+            f"({len(uncapped)} resolved)."
+            if capped
+            else None
+        ),
+        "managers": officer_nums,  # Reporting manager role = master officer WA
+        "settings_managers": settings_managers,
+        "typed_managers": typed,
+        "hr": hr_nums,
+        "md": md_nums,
+        "distribution_source": dict(distribution.source or {}),
+        "reporting_officer": officer_nums,
+        "reporting_officer_fallback": False,
+        "reporting_officer_code": getattr(officer, "code", None) if officer else None,
+        "reporting_officer_name": getattr(officer, "full_name", None) if officer else None,
+        "employee": employee_nums,
+        "include_employee": include,
+        "employee_on_file": bool(employee_nums),
+        "max_recipients": MAX_WHATSAPP_RECIPIENTS,
+    }
+
+
+def _trip_type_label(trip_type: str | None, notes: str | None = None) -> str:
     key = (trip_type or "ROUND_TRIP").strip().upper()
     if key == "ONE_WAY":
+        blob = (notes or "").lower()
+        if "return back ticket" in blob:
+            return "One way — return back ticket"
+        if "return booked later" in blob:
+            return "One way — return booked later"
+        if "final" in blob and "no return" in blob:
+            return "One way only — final / no return"
         return "One way"
     return "Round trip (going and return)"
 
@@ -1646,28 +2307,97 @@ def _unique_attachment_storage_key(digest: str) -> str:
 
 
 def _write_attachment_blob(attachment_root: Path, digest: str, content: bytes) -> str:
-    """Write content-addressed bytes once; return a unique DB storage_key."""
-    blob_rel = _content_addressed_blob_rel(digest)
-    destination = attachment_root / blob_rel
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    if not destination.exists():
-        destination.write_bytes(content)
-    return _unique_attachment_storage_key(digest)
+    """Write shared sha256 blob + unique key path; return unique DB storage_key.
+
+    Unique keys satisfy the attachments.storage_key UNIQUE constraint when two
+    uploads share identical bytes. Both paths must exist so resolve never misses
+    a row that only stores the unique key.
+    """
+    unique_rel = _unique_attachment_storage_key(digest)
+    shared_rel = _content_addressed_blob_rel(digest)
+    for rel in (shared_rel, unique_rel):
+        destination = attachment_root / rel
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if not destination.exists():
+            destination.write_bytes(content)
+    return unique_rel
 
 
 def _resolve_attachment_disk_bytes(row: AttachmentRow, attachment_root: Path) -> bytes | None:
-    """Resolve bytes from storage_key path or legacy/shared sha256 blob path."""
+    """Resolve bytes from storage_key, unique-key sibling, or legacy/shared sha256 path."""
+    candidates: list[Path] = []
     key = (row.storage_key or "").strip()
     if key:
-        path = attachment_root / key
-        if path.is_file():
-            return path.read_bytes()
+        candidates.append(attachment_root / key)
+        # Unique keys look like ab/<64hex>-<uuid> — also try ab/<64hex>.
+        name = Path(key).name
+        if len(name) > 65 and name[64] == "-":
+            candidates.append(attachment_root / Path(key).parent / name[:64])
     digest = (row.sha256 or "").strip()
     if len(digest) >= 4:
-        legacy = attachment_root / _content_addressed_blob_rel(digest)
-        if legacy.is_file():
-            return legacy.read_bytes()
+        candidates.append(attachment_root / _content_addressed_blob_rel(digest))
+    seen: set[str] = set()
+    for path in candidates:
+        marker = str(path).casefold()
+        if marker in seen:
+            continue
+        seen.add(marker)
+        if path.is_file():
+            return path.read_bytes()
     return None
+
+
+def _attachment_payload_bytes(row: AttachmentRow, attachment_root: Path) -> bytes | None:
+    """MSSQL content first, then on-disk blob (shared or unique key)."""
+    if row.content:
+        return bytes(row.content)
+    return _resolve_attachment_disk_bytes(row, attachment_root)
+
+
+def _supersede_active_attachments(
+    session: Session,
+    *,
+    entity_id: str,
+    entity_type: str,
+    keep_id: str | None = None,
+) -> int:
+    """Soft-delete every active attachment of this type except ``keep_id`` (if any)."""
+    now = datetime.now(UTC)
+    superseded = 0
+    for prior in session.scalars(
+        select(AttachmentRow).where(
+            AttachmentRow.entity_id == str(entity_id),
+            AttachmentRow.entity_type == entity_type[:50],
+            AttachmentRow.deleted_at.is_(None),
+        )
+    ):
+        if keep_id is not None and str(prior.id) == str(keep_id):
+            continue
+        prior.deleted_at = now
+        prior.version = int(prior.version or 1) + 1
+        superseded += 1
+    return superseded
+
+
+def _active_attachment_by_hash(
+    session: Session,
+    *,
+    entity_id: str,
+    entity_type: str,
+    digest: str,
+) -> AttachmentRow | None:
+    """Return the active row for this ticket/type/hash, if any."""
+    return session.scalar(
+        select(AttachmentRow)
+        .where(
+            AttachmentRow.entity_id == str(entity_id),
+            AttachmentRow.entity_type == entity_type[:50],
+            AttachmentRow.sha256 == digest,
+            AttachmentRow.deleted_at.is_(None),
+        )
+        .order_by(AttachmentRow.created_at.desc(), AttachmentRow.id.desc())
+        .limit(1)
+    )
 
 
 def _persist_ticket_pdf_attachment(
@@ -1679,9 +2409,32 @@ def _persist_ticket_pdf_attachment(
     filename: str,
     created_by: str | None = None,
 ) -> AttachmentRow:
-    """Store A4 allocation PDF on disk + attachments row (entity_type=ticket)."""
+    """Store A4 allocation PDF — one active ``ticket`` row per ticket (replace, not stack).
+
+    Edit / Save & WhatsApp used to append a new A4 every send. Same bytes → keep the
+    existing row; different bytes → soft-delete priors then insert one.
+    """
     digest = hashlib.sha256(content).hexdigest()
+    existing = _active_attachment_by_hash(
+        session,
+        entity_id=str(ticket_id),
+        entity_type="ticket",
+        digest=digest,
+    )
+    if existing is not None:
+        # Collapse any historical duplicates of type=ticket, keep this hash.
+        _supersede_active_attachments(
+            session,
+            entity_id=str(ticket_id),
+            entity_type="ticket",
+            keep_id=str(existing.id),
+        )
+        return existing
+
     storage_key = _write_attachment_blob(attachment_root, digest, content)
+    _supersede_active_attachments(
+        session, entity_id=str(ticket_id), entity_type="ticket"
+    )
     item = AttachmentRow(
         entity_type="ticket",
         entity_id=str(ticket_id),
@@ -1778,43 +2531,20 @@ def _load_ticket_whatsapp_docs(
     ticket_id: str,
 ) -> list[dict[str, Any]]:
     """Load Ticket document + Leave settlement bytes for WhatsApp fan-out."""
-    wanted = ("ticket_receipt", "leave_settlement")
-    rows = list(
-        session.scalars(
-            select(AttachmentRow)
-            .where(
-                AttachmentRow.entity_id == str(ticket_id),
-                AttachmentRow.entity_type.in_(wanted),
-                AttachmentRow.deleted_at.is_(None),
-            )
-            .order_by(AttachmentRow.created_at.desc(), AttachmentRow.id)
-        )
-    )
-    picked: dict[str, AttachmentRow] = {}
-    for row in rows:
-        if row.entity_type not in picked:
-            picked[row.entity_type] = row
     docs: list[dict[str, Any]] = []
-    labels = {
-        "ticket_receipt": "Ticket document",
-        "leave_settlement": "Leave settlement",
-    }
-    for kind in wanted:
-        row = picked.get(kind)
-        if row is None:
-            continue
-        payload = row.content or _resolve_attachment_disk_bytes(row, attachment_root)
+    for row in _latest_mergeable_attachments(session, str(ticket_id)):
+        payload = _attachment_payload_bytes(row, attachment_root)
         if not payload:
             continue
-        mime = (row.content_type or "application/octet-stream").split(";")[0].strip().lower()
+        mime = sniff_content_type(payload, row.content_type)
         if mime not in {"application/pdf", "image/jpeg", "image/png"}:
             mime = "application/pdf" if str(row.original_name).lower().endswith(".pdf") else mime
         mediatype = "document" if mime == "application/pdf" else "image"
         docs.append(
             {
-                "kind": kind,
-                "label": labels.get(kind, kind),
-                "filename": row.original_name or f"{kind}.bin",
+                "kind": row.entity_type,
+                "label": MERGED_DOCUMENT_LABELS.get(row.entity_type, row.entity_type),
+                "filename": row.original_name or f"{row.entity_type}.bin",
                 "mimetype": mime,
                 "mediatype": mediatype,
                 "bytes": payload,
@@ -1822,6 +2552,95 @@ def _load_ticket_whatsapp_docs(
             }
         )
     return docs
+
+
+def _allocation_wa_pack_filename(
+    *,
+    code: str,
+    include_slip: bool,
+    include_ticket_doc: bool,
+    include_leave_doc: bool,
+    include_merged: bool = False,
+    parts: Sequence[Any] | None = None,
+) -> str:
+    """WhatsApp attachment filename from pack ticks.
+
+    Explicit Merged → Merged-{code}.pdf.
+    One selected type → that type name (A4-Allocation / Ticket-Document / Leave-Settlement).
+    Two or more → All-Documents-{code}.pdf
+    """
+    del parts  # reserved for future original-name preference
+    safe_code = (code or "allocation").replace("/", "-").replace("\\", "-")[:64]
+    if include_merged:
+        return f"Merged-{safe_code}.pdf"
+    selected = sum(1 for flag in (include_slip, include_ticket_doc, include_leave_doc) if flag)
+    if selected >= 2:
+        return f"All-Documents-{safe_code}.pdf"
+    if include_slip:
+        return f"A4-Allocation-{safe_code}.pdf"
+    if include_ticket_doc:
+        return f"Ticket-Document-{safe_code}.pdf"
+    if include_leave_doc:
+        return f"Leave-Settlement-{safe_code}.pdf"
+    return f"All-Documents-{safe_code}.pdf"
+
+
+def _build_allocation_merged_whatsapp_doc(
+    session: Session,
+    attachment_root: Path,
+    ticket_id: str,
+    *,
+    slip: bytes,
+    code: str,
+    include_slip: bool = True,
+    include_ticket_doc: bool = True,
+    include_leave_doc: bool = True,
+    include_merged: bool = False,
+) -> dict[str, Any] | None:
+    """One PDF (selected slip / ticket / leave) for WhatsApp — same pack as documents.pdf viewer."""
+    if include_slip and not slip:
+        return None
+    parts, _missing = _allocation_merge_parts(
+        session,
+        attachment_root,
+        str(ticket_id),
+        slip=slip if include_slip else b"",
+        code=code or "allocation",
+        include_slip=include_slip,
+        include_ticket_doc=include_ticket_doc,
+        include_leave_doc=include_leave_doc,
+    )
+    usable = [p for p in parts if p.data]
+    if not usable:
+        return None
+    if (
+        len(usable) == 1
+        and include_slip
+        and usable[0].label == "Allocation slip"
+        and not include_merged
+    ):
+        # Single slip — caller already has slip bytes; skip merge overhead.
+        return None
+    merged = merge_documents(usable)
+    filename = _allocation_wa_pack_filename(
+        code=code or "allocation",
+        include_slip=include_slip,
+        include_ticket_doc=include_ticket_doc,
+        include_leave_doc=include_leave_doc,
+        include_merged=include_merged,
+        parts=usable,
+    )
+    return {
+        "kind": "merged_documents",
+        "label": "All documents (merged)" if include_merged else "Selected documents (merged)",
+        "filename": filename,
+        "mimetype": "application/pdf",
+        "mediatype": "document",
+        "bytes": merged.pdf,
+        "attachment_id": None,
+        "merged_count": len(usable) - len(merged.skipped),
+        "skipped": list(merged.skipped),
+    }
 
 
 def _fanout_whatsapp_pdf(
@@ -1836,11 +2655,17 @@ def _fanout_whatsapp_pdf(
     event_detail: dict[str, Any] | None = None,
     pdf_meta: dict[str, Any] | None = None,
     extra_docs: Sequence[Mapping[str, Any]] | None = None,
+    media_items: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Resolve Evolution session and fan-out text + PDF + Ticket/Leave docs."""
+    """Resolve Evolution session and fan-out text + PDF + Ticket/Leave docs.
+
+    WhatsApp carries one file per message, so the A4 PDF and every extra document
+    (``extra_docs`` / ``media_items``) are sent as separate sendMedia calls. Media is
+    attempted even when the text message fails.
+    """
     settings = get_settings()
     numbers = [n for n in recipients if n]
-    extras = [d for d in (extra_docs or []) if d.get("bytes")]
+    extras = [d for d in [*(extra_docs or []), *(media_items or [])] if d.get("bytes")]
     planned = (["a4_pdf"] if pdf_bytes else []) + [
         str(d.get("kind") or d.get("filename") or "doc") for d in extras
     ]
@@ -1851,6 +2676,7 @@ def _fanout_whatsapp_pdf(
         "pdf_error": None,
         "attachments_planned": planned,
         "attachments_sent": [],
+        "attachments_count": 0,
         **(pdf_meta or {}),
     }
     if pdf_meta and pdf_meta.get("attachments_planned") is not None:
@@ -1864,6 +2690,7 @@ def _fanout_whatsapp_pdf(
         out.setdefault("attachment_id", meta.get("attachment_id"))
         out.setdefault("attachments_planned", meta.get("attachments_planned", []))
         out.setdefault("attachments_sent", meta.get("attachments_sent", []))
+        out.setdefault("attachments_count", meta.get("attachments_count", 0))
         out.setdefault("recipients", numbers)
         out.setdefault("to", numbers[0] if numbers else None)
         if meta.get("pdf_error") and not out.get("pdf_error"):
@@ -1889,12 +2716,38 @@ def _fanout_whatsapp_pdf(
 
     clean_text = _strip_wa_emoji(text)
     clean_caption = _strip_wa_emoji(caption)
+
+    # Dedupe guard: same ticket/event + same number + same body within the TTL
+    # window is a duplicate (edit storm, double-click, retry loop) — skip it.
+    fingerprints = {
+        digits: _wa_dedupe_fingerprint(
+            purpose=purpose,
+            external_id=external_id,
+            number=digits,
+            text=clean_text,
+            caption=clean_caption,
+            filename=filename,
+        )
+        for digits in numbers
+    }
+    deduped = [d for d in numbers if _wa_dedupe_check(fingerprints[d])]
+    if deduped:
+        LOGGER.info(
+            "whatsapp_dedupe_skip",
+            extra={"purpose": purpose, "external_id": external_id, "deduped": deduped},
+        )
+    numbers = [d for d in numbers if d not in deduped]
+    if not numbers:
+        return _with_meta(
+            {"sent": False, "skipped": "deduped", "deduped": deduped, "recipients": deduped}
+        )
+
     pdf_b64 = base64.b64encode(pdf_bytes).decode("ascii") if pdf_bytes else None
     preferred = (settings.whatsapp_default_instance or "").strip()
 
     try:
-        from airfare_management.whatsapp.client import EvolutionClient, EvolutionError
         from airfare_management.whatsapp import events as wa_events
+        from airfare_management.whatsapp.client import EvolutionClient, EvolutionError
 
         client = EvolutionClient(settings.evolution_base_url, settings.evolution_api_key)
         instance, state = client.resolve_open_instance(preferred)
@@ -1922,14 +2775,46 @@ def _fanout_whatsapp_pdf(
 
         if state != "open":
             queued_ids: list[str] = []
+            # Media rows hold references (attachment id / file name), not file bytes:
+            # the outbox is an in-memory deque and the PDFs are already persisted.
+            queued_media: list[dict[str, Any]] = []
+            if pdf_bytes and not meta.get("pdf_error"):
+                queued_media.append(
+                    {
+                        "kind": "a4_pdf",
+                        "file_name": filename,
+                        "attachment_id": meta.get("attachment_id"),
+                        "mimetype": "application/pdf",
+                    }
+                )
+            for doc in extras:
+                queued_media.append(
+                    {
+                        "kind": str(doc.get("kind") or doc.get("filename") or "doc"),
+                        "file_name": str(doc.get("filename") or "document.pdf"),
+                        "attachment_id": doc.get("attachment_id"),
+                        "mimetype": str(doc.get("mimetype") or "application/pdf"),
+                    }
+                )
+            reason = f"session_{state or 'offline'}"
             for digits in numbers:
                 queued = wa_events.enqueue_outbox(
                     instance=instance,
                     kind="text",
                     payload={"number": digits, "text": clean_text, "external_id": external_id},
-                    reason=f"session_{state or 'offline'}",
+                    reason=reason,
                 )
                 queued_ids.append(str(queued.get("id") or ""))
+                # Mark now: a queued copy will deliver on drain — a retry must not double it.
+                _wa_dedupe_mark(fingerprints[digits])
+                for item in queued_media:
+                    queued = wa_events.enqueue_outbox(
+                        instance=instance,
+                        kind="media",
+                        payload={"number": digits, "external_id": external_id, **item},
+                        reason=reason,
+                    )
+                    queued_ids.append(str(queued.get("id") or ""))
             return _with_meta(
                 {
                     "sent": False,
@@ -1938,6 +2823,7 @@ def _fanout_whatsapp_pdf(
                     "state": state,
                     "to": numbers[0],
                     "recipients": list(numbers),
+                    "deduped": deduped,
                     "outbox_ids": queued_ids,
                     "results": [{"to": d, "sent": False, "queued": True} for d in numbers],
                     "error": (
@@ -1951,6 +2837,7 @@ def _fanout_whatsapp_pdf(
         pdf_ok_any = False
         sent_any = False
         sent_kinds: list[str] = []
+        attachments_count = 0
         last_error: str | None = None
         for idx, digits in enumerate(numbers):
             if idx > 0:
@@ -1960,6 +2847,7 @@ def _fanout_whatsapp_pdf(
                 client.send_text(instance, digits, clean_text)
                 sent_any = True
                 row["sent"] = True
+                _wa_dedupe_mark(fingerprints[digits])
                 wa_events.set_instance_meta(instance, state="open")
                 wa_events.push_event(
                     event_type="SEND_TEXT",
@@ -1967,80 +2855,6 @@ def _fanout_whatsapp_pdf(
                     summary=f"{purpose} → {digits}",
                     detail={**detail_base, "purpose": purpose},
                 )
-                if pdf_b64 and not meta.get("pdf_error"):
-                    try:
-                        client.send_media(
-                            instance,
-                            number=digits,
-                            mediatype="document",
-                            mimetype="application/pdf",
-                            media=pdf_b64,
-                            file_name=filename,
-                            caption=clean_caption,
-                        )
-                        row["pdf_attached"] = True
-                        pdf_ok_any = True
-                        if "a4_pdf" not in sent_kinds:
-                            sent_kinds.append("a4_pdf")
-                        wa_events.push_event(
-                            event_type="SEND_MEDIA",
-                            instance=instance,
-                            summary=f"{purpose} PDF → {digits}",
-                            detail={
-                                **detail_base,
-                                "attachment_id": meta.get("attachment_id"),
-                                "file": filename,
-                                "pdf_bytes": meta.get("pdf_bytes"),
-                            },
-                        )
-                    except Exception as media_exc:  # noqa: BLE001
-                        row["pdf_error"] = str(media_exc)[:200]
-                        last_error = f"PDF WhatsApp send failed: {str(media_exc)[:200]}"
-                        wa_events.push_event(
-                            event_type="SEND_MEDIA_FAILED",
-                            instance=instance,
-                            summary=f"{purpose} PDF failed → {digits}",
-                            detail={**detail_base, "error": str(media_exc)[:200]},
-                        )
-                for doc in extras:
-                    try:
-                        time.sleep(0.35)
-                        doc_bytes = doc["bytes"]
-                        doc_b64 = base64.b64encode(doc_bytes).decode("ascii")
-                        doc_name = str(doc.get("filename") or "document.pdf")
-                        doc_mime = str(doc.get("mimetype") or "application/pdf")
-                        doc_media = str(doc.get("mediatype") or "document")
-                        doc_kind = str(doc.get("kind") or doc_name)
-                        client.send_media(
-                            instance,
-                            number=digits,
-                            mediatype=doc_media,
-                            mimetype=doc_mime,
-                            media=doc_b64,
-                            file_name=doc_name,
-                            caption=_strip_wa_emoji(
-                                f"ATLAS {doc.get('label') or doc_kind} — {external_id}"
-                            ),
-                        )
-                        row.setdefault("docs_sent", []).append(doc_kind)
-                        if doc_kind not in sent_kinds:
-                            sent_kinds.append(doc_kind)
-                        wa_events.push_event(
-                            event_type="SEND_MEDIA",
-                            instance=instance,
-                            summary=f"{purpose} {doc_kind} → {digits}",
-                            detail={
-                                **detail_base,
-                                "attachment_id": doc.get("attachment_id"),
-                                "file": doc_name,
-                                "kind": doc_kind,
-                            },
-                        )
-                    except Exception as doc_exc:  # noqa: BLE001
-                        row.setdefault("doc_errors", []).append(
-                            f"{doc.get('kind')}: {str(doc_exc)[:160]}"
-                        )
-                        last_error = f"Doc WhatsApp send failed: {str(doc_exc)[:200]}"
             except Exception as send_exc:  # noqa: BLE001
                 row["error"] = str(send_exc)[:200]
                 last_error = str(send_exc)[:240]
@@ -2053,28 +2867,115 @@ def _fanout_whatsapp_pdf(
                     )
                     row["queued"] = True
                     row["outbox_id"] = queued.get("id")
+                    # Queued copy will deliver on drain — block an immediate duplicate retry.
+                    _wa_dedupe_mark(fingerprints[digits])
                 except Exception:  # noqa: BLE001
                     pass
+            if pdf_b64 and not meta.get("pdf_error"):
+                try:
+                    client.send_media(
+                        instance,
+                        number=digits,
+                        mediatype="document",
+                        mimetype="application/pdf",
+                        media=pdf_b64,
+                        file_name=filename,
+                        caption=clean_caption,
+                    )
+                    row["pdf_attached"] = True
+                    pdf_ok_any = True
+                    attachments_count += 1
+                    if "a4_pdf" not in sent_kinds:
+                        sent_kinds.append("a4_pdf")
+                    wa_events.push_event(
+                        event_type="SEND_MEDIA",
+                        instance=instance,
+                        summary=f"{purpose} PDF → {digits}",
+                        detail={
+                            **detail_base,
+                            "attachment_id": meta.get("attachment_id"),
+                            "file": filename,
+                            "pdf_bytes": meta.get("pdf_bytes"),
+                        },
+                    )
+                except Exception as media_exc:  # noqa: BLE001
+                    row["pdf_error"] = str(media_exc)[:200]
+                    last_error = f"PDF WhatsApp send failed: {str(media_exc)[:200]}"
+                    wa_events.push_event(
+                        event_type="SEND_MEDIA_FAILED",
+                        instance=instance,
+                        summary=f"{purpose} PDF failed → {digits}",
+                        detail={**detail_base, "error": str(media_exc)[:200]},
+                    )
+            for doc in extras:
+                try:
+                    time.sleep(0.35)
+                    doc_bytes = doc["bytes"]
+                    doc_b64 = base64.b64encode(doc_bytes).decode("ascii")
+                    doc_name = str(doc.get("filename") or "document.pdf")
+                    doc_mime = str(doc.get("mimetype") or "application/pdf")
+                    doc_media = str(doc.get("mediatype") or "document")
+                    doc_kind = str(doc.get("kind") or doc_name)
+                    doc_caption = doc.get("caption") or (
+                        f"ATLAS {doc.get('label') or doc_kind} — {external_id}"
+                    )
+                    client.send_media(
+                        instance,
+                        number=digits,
+                        mediatype=doc_media,
+                        mimetype=doc_mime,
+                        media=doc_b64,
+                        file_name=doc_name,
+                        caption=_strip_wa_emoji(str(doc_caption)),
+                    )
+                    attachments_count += 1
+                    row.setdefault("docs_sent", []).append(doc_kind)
+                    if doc_kind not in sent_kinds:
+                        sent_kinds.append(doc_kind)
+                    wa_events.push_event(
+                        event_type="SEND_MEDIA",
+                        instance=instance,
+                        summary=f"{purpose} {doc_kind} → {digits}",
+                        detail={
+                            **detail_base,
+                            "attachment_id": doc.get("attachment_id"),
+                            "file": doc_name,
+                            "kind": doc_kind,
+                        },
+                    )
+                except Exception as doc_exc:  # noqa: BLE001
+                    row.setdefault("doc_errors", []).append(
+                        f"{doc.get('kind')}: {str(doc_exc)[:160]}"
+                    )
+                    last_error = f"Doc WhatsApp send failed: {str(doc_exc)[:200]}"
             results.append(row)
 
         meta["pdf_attached"] = pdf_ok_any
         meta["attachments_sent"] = sent_kinds
+        meta["attachments_count"] = attachments_count
         if last_error and not pdf_ok_any and meta.get("pdf_error") is None:
             meta["pdf_error"] = last_error
 
         wa_events.drain_outbox(instance)
+        # Documents that reached the manager count as delivered even if the text
+        # failed; reporting "failed" there invites a resend and duplicate PDFs.
+        delivered = sent_any or attachments_count > 0
         return _with_meta(
             {
-                "sent": sent_any,
+                "sent": delivered,
+                "text_sent": sent_any,
                 "instance": instance,
                 "state": "open",
                 "to": numbers[0],
                 "recipients": list(numbers),
+                "deduped": deduped,
                 "results": results,
-                "raw_ok": sent_any,
+                "raw_ok": delivered,
                 "pdf_attached": pdf_ok_any,
                 "attachments_sent": sent_kinds,
-                "error": None if sent_any else (last_error or "WhatsApp send failed"),
+                "attachments_count": attachments_count,
+                "warning": last_error if delivered else None,
+                "error": None if delivered else (last_error or "WhatsApp send failed"),
             }
         )
     except Exception as exc:  # noqa: BLE001
@@ -2090,6 +2991,7 @@ def _fanout_whatsapp_pdf(
                     reason="send_failed",
                 )
                 queued_ids.append(queued.get("id"))
+                _wa_dedupe_mark(fingerprints[digits])
             return _with_meta(
                 {
                     "sent": False,
@@ -2097,6 +2999,7 @@ def _fanout_whatsapp_pdf(
                     "instance": preferred or None,
                     "to": numbers[0],
                     "recipients": list(numbers),
+                    "deduped": deduped,
                     "error": str(exc)[:240],
                     "outbox_ids": queued_ids,
                 }
@@ -2125,9 +3028,30 @@ def _notify_allocation_whatsapp(
     prepared_by: str = "",
     purpose: Literal["issue", "update"] = "issue",
     trip_type: str | None = None,
+    include_slip: bool = True,
+    include_ticket_doc: bool = True,
+    include_leave_doc: bool = True,
+    include_merged: bool = False,
 ) -> dict[str, Any]:
-    """Send approval/update text + A4 print PDF via Evolution to one or more numbers."""
+    """Send approval text + **exactly one** PDF via Evolution (never slip + merge).
+
+    Research: Meta DOCUMENT templates and Evolution sendMedia are one-file-per-message.
+    Default policy ``single_pack`` puts selected slip + ticket + leave into that one PDF.
+    """
+    from airfare_management.application.allocation_whatsapp import (
+        build_allocation_wa_caption,
+        build_allocation_wa_text,
+        load_allocation_wa_policy,
+    )
+
     recipients = _parse_whatsapp_recipients(manager_wa)
+    policy = load_allocation_wa_policy(session)
+
+    # Explicit Merged option → include every available part under Merged-{code}.pdf.
+    if include_merged:
+        include_slip = True
+        include_ticket_doc = True
+        include_leave_doc = True
 
     pdf_meta: dict[str, Any] = {
         "pdf_attached": False,
@@ -2135,9 +3059,17 @@ def _notify_allocation_whatsapp(
         "attachment_id": None,
         "pdf_error": None,
     }
-    pdf_bytes: bytes | None = None
-    pdf_filename = "airfare-allocation.pdf"
-    if session is not None and attachment_root is not None:
+    slip_bytes: bytes | None = None
+    ticket_code = str(ticket.ticket_code or ticket.id)
+    pack_code = ticket_code[:64]
+    pdf_filename = _allocation_wa_pack_filename(
+        code=pack_code,
+        include_slip=include_slip,
+        include_ticket_doc=include_ticket_doc,
+        include_leave_doc=include_leave_doc,
+        include_merged=include_merged,
+    )
+    if include_slip and session is not None and attachment_root is not None:
         rendered = _render_and_persist_issue_pdf(
             session,
             attachment_root=attachment_root,
@@ -2155,66 +3087,117 @@ def _notify_allocation_whatsapp(
                 "pdf_filename": rendered.get("pdf_filename"),
             }
         )
-        pdf_filename = rendered.get("pdf_filename") or pdf_filename
+        # Single A4 only → prefer generated allocation name; multi/other uses pack naming.
+        if (
+            include_slip
+            and not include_ticket_doc
+            and not include_leave_doc
+            and not include_merged
+        ):
+            pdf_filename = rendered.get("pdf_filename") or pdf_filename
         b64 = rendered.get("pdf_b64")
         if b64 and not rendered.get("pdf_error"):
             try:
-                pdf_bytes = base64.b64decode(b64)
+                slip_bytes = base64.b64decode(b64)
             except Exception:  # noqa: BLE001
                 pdf_meta["pdf_error"] = "Invalid PDF encoding after render."
 
     emp_label = ""
     if employee is not None:
         emp_label = f"{employee.code} — {employee.full_name}"
-    headline = (
-        "ATLAS Airfare Allocation — ticket updated"
-        if purpose == "update"
-        else "ATLAS Airfare Allocation — approval request"
+
+    # Resolve THE single attachment — never pass both slip and extra_docs.
+    send_bytes = slip_bytes if include_slip else None
+    send_name = pdf_filename
+    pack_attached = False
+    if (
+        policy.attachment_mode == "single_pack"
+        and session is not None
+        and attachment_root is not None
+        and (include_slip or include_ticket_doc or include_leave_doc)
+    ):
+        merged_doc = _build_allocation_merged_whatsapp_doc(
+            session,
+            attachment_root,
+            str(ticket.id),
+            slip=slip_bytes or b"",
+            code=pack_code,
+            include_slip=include_slip,
+            include_ticket_doc=include_ticket_doc,
+            include_leave_doc=include_leave_doc,
+            include_merged=include_merged,
+        )
+        if merged_doc is not None and merged_doc.get("bytes"):
+            send_bytes = bytes(merged_doc["bytes"])
+            # Filename mirrors the pack ticks (Leave / Ticket / Merged / All-Documents).
+            send_name = str(merged_doc.get("filename") or pdf_filename)
+            pack_attached = True
+            pdf_meta["pdf_bytes"] = len(send_bytes)
+            pdf_meta["pack"] = "merged_documents"
+            pdf_meta["merged_count"] = merged_doc.get("merged_count")
+            pdf_meta["pdf_filename"] = send_name
+        elif not include_slip:
+            # Docs-only selection without a successful merge → nothing to send as PDF.
+            send_bytes = None
+        else:
+            send_name = pdf_filename
+            pdf_meta["pdf_filename"] = send_name
+    else:
+        pdf_meta["pdf_filename"] = send_name
+    pdf_meta["wa_include"] = {
+        "slip": include_slip,
+        "ticket_doc": include_ticket_doc,
+        "leave_doc": include_leave_doc,
+        "merged": include_merged,
+    }
+
+    caption = build_allocation_wa_caption(
+        ticket_code=ticket_code,
+        style=policy.caption_style,
+        pack=pack_attached,
     )
-    lines = [
-        headline,
-        f"Ticket: {ticket.ticket_code or ticket.id}",
-        f"Employee: {emp_label}" if emp_label else "",
-        f"Travel date: {ticket.travel_date}",
-        (
-            f"Leave: {getattr(ticket, 'leave_start_date')} → {getattr(ticket, 'leave_end_date')}"
-            if getattr(ticket, "leave_start_date", None) is not None
-            and getattr(ticket, "leave_end_date", None) is not None
-            else ""
-        ),
-        f"Route: {ticket.origin_code} → {ticket.destination_code}",
-        f"Trip: {_trip_type_label(trip_type)}" if trip_type else "",
-        f"Ticket amount: {ticket.ticket_cost}",
-        f"Entitlement: {ticket.entitlement}",
-        f"Excess: {ticket.excess_cost}",
-        f"Settlement: {ticket.excess_handling}",
-        f"Approval authority: {approval_ref}" if approval_ref else "",
-        (
-            "Please review the updated airfare allocation."
-            if purpose == "update"
-            else "Please review and approve this airfare allocation."
-        ),
-        "A4 allocation slip PDF is attached when WhatsApp delivery succeeds.",
-        "Ticket document and Leave settlement are attached when uploaded on the ticket.",
-    ]
-    text = "\n".join(ln for ln in lines if ln)
-    caption = f"ATLAS allocation {ticket.ticket_code or ticket.id} — A4 print slip"
-    extra_docs: list[dict[str, Any]] = []
-    if session is not None and attachment_root is not None:
-        extra_docs = _load_ticket_whatsapp_docs(session, attachment_root, str(ticket.id))
-    planned = (["a4_pdf"] if pdf_bytes else []) + [str(d.get("kind")) for d in extra_docs]
-    pdf_meta["attachments_planned"] = planned
+    text = ""
+    if policy.send_text:
+        text = build_allocation_wa_text(
+            purpose=purpose,
+            ticket_code=ticket_code,
+            employee_label=emp_label,
+            travel_date=ticket.travel_date,
+            leave_start=getattr(ticket, "leave_start_date", None),
+            leave_end=getattr(ticket, "leave_end_date", None),
+            origin=str(ticket.origin_code or ""),
+            destination=str(ticket.destination_code or ""),
+            trip_label=_trip_type_label(trip_type, getattr(ticket, "notes", None))
+            if trip_type
+            else "",
+            ticket_amount=ticket.ticket_cost,
+            entitlement=ticket.entitlement,
+            excess=ticket.excess_cost,
+            settlement=ticket.excess_handling,
+            approval_ref=approval_ref,
+            pack_attached=pack_attached,
+            style=policy.caption_style,
+        )
+
+    kind = "merged_pack" if pack_attached else "a4_pdf"
+    pdf_meta["attachments_planned"] = [kind] if send_bytes else []
+    pdf_meta["attachment_mode"] = policy.attachment_mode
     return _fanout_whatsapp_pdf(
         recipients=recipients,
         text=text,
         caption=caption,
-        pdf_bytes=pdf_bytes,
-        filename=pdf_filename,
+        pdf_bytes=send_bytes,
+        filename=send_name,
         external_id=str(ticket.id),
         purpose=f"allocation_{purpose}",
-        event_detail={"ticket_id": str(ticket.id), "ticket_code": ticket.ticket_code},
+        event_detail={
+            "ticket_id": str(ticket.id),
+            "ticket_code": ticket.ticket_code,
+            "attachment_mode": policy.attachment_mode,
+            "pack": pack_attached,
+        },
         pdf_meta=pdf_meta,
-        extra_docs=extra_docs,
+        extra_docs=[],  # hard rule: never a second PDF alongside the pack
     )
 
 
@@ -2317,6 +3300,83 @@ def _installment_payload(part: LoanInstallment | LoanInstallmentRow) -> dict[str
     }
 
 
+def _loan_plan(
+    session: Session, loan: LoanRow
+) -> Sequence[LoanInstallment | LoanInstallmentRow]:
+    """Stored EMI plan, or a fresh one when none exists or it no longer covers the balance.
+
+    The plan is fixed when the loan is created, restructured, deferred or returned;
+    payments are applied against it instead of re-spreading the balance over the full term.
+    """
+    return _plan_from(loan, LoanRepository(session).schedule(loan.id))
+
+
+def _plan_from(
+    loan: LoanRow, persisted: Sequence[LoanInstallmentRow]
+) -> Sequence[LoanInstallment | LoanInstallmentRow]:
+    """Pick the stored plan when it still covers the balance, else re-plan the balance."""
+    if persisted and Decimal(str(persisted[0].opening_balance)) >= Decimal(str(loan.outstanding)):
+        return persisted
+    base = loan.outstanding if loan.outstanding > 0 else loan.principal
+    try:
+        return fallback_plan(loan, base)
+    except ValidationError:
+        return ()
+
+
+def _loan_terms_payload(
+    loan: LoanRow, plan: Sequence[LoanInstallment | LoanInstallmentRow]
+) -> dict[str, Any]:
+    """Repayment basis, remaining instalments, last instalment and end date of a loan."""
+    summary = plan_summary(loan, plan)
+    return {
+        "repayment_basis": loan_basis(loan),
+        "remaining_installments": summary["remaining_installments"],
+        "next_due_date": summary["next_due_date"],
+        "last_installment": summary["last_installment"],
+        "end_date": summary["end_date"],
+    }
+
+
+def _loan_schedule_payload(
+    loan: LoanRow,
+    plan: Sequence[LoanInstallment | LoanInstallmentRow],
+    today: date | None = None,
+) -> list[dict[str, Any]]:
+    """Plan rows with the amount recovered so far applied to installments oldest first."""
+    if not plan:
+        return []
+    base = Decimal(str(plan[0].opening_balance))
+    if loan.status == "settled":
+        recovered = base
+    else:
+        recovered = min(base, max(Decimal("0"), base - Decimal(str(loan.outstanding))))
+    today = today or date.today()
+    rows: list[dict[str, Any]] = []
+    for part in plan:
+        payment = Decimal(str(part.payment))
+        paid = min(payment, recovered)
+        recovered -= paid
+        balance_due = payment - paid
+        if balance_due <= 0:
+            status = "paid"
+        elif paid > 0:
+            status = "partial"
+        elif loan.status == "active" and part.due_date < today:
+            status = "overdue"
+        else:
+            status = "due"
+        rows.append(
+            {
+                **_installment_payload(part),
+                "paid": quantize_money(paid),
+                "balance_due": quantize_money(balance_due),
+                "status": status,
+            }
+        )
+    return rows
+
+
 def _employee_username_map(session: Session, employee_ids: Sequence[UUID]) -> dict[UUID, str]:
     """Map employee identifiers to linked usernames."""
     if not employee_ids:
@@ -2343,6 +3403,7 @@ def _allocation_response(
 ) -> dict[str, Any]:
     """Serialize an allocation engine preview for the API."""
     entitlement = preview.entitlement
+    start = entitlement.timeline[0] if entitlement.timeline else None
     remaining = entitlement.total_entitlement_days
     ticket = preview.requested_ticket_amount
     excess = Decimal("0")
@@ -2386,6 +3447,9 @@ def _allocation_response(
         "per_day_rate": _decimal_text(entitlement.daily_rate, 4),
         "maximum_payout": _decimal_text(entitlement.airfare_rate),
         "policy_notes": list(getattr(entitlement, "policy_notes", ()) or ()),
+        "entitlement_method": entitlement.entitlement_method,
+        "starting_balance_days": None if start is None else _decimal_text(start.balance_days),
+        "starting_balance_date": None if start is None else start.event_date.isoformat(),
     }
     if ticket is not None:
         body.update(
@@ -2429,6 +3493,8 @@ def _allocation_response(
                 "loan_principal": _decimal_text(settlement.loan_principal),
                 "emi": _decimal_text(settlement.emi),
                 "tenure_months": settlement.tenure_months,
+                "last_installment": _decimal_text(settlement.last_installment),
+                "repayment_basis": settlement.repayment_basis,
                 "loan_status": settlement.loan_status,
                 "excess_requires_choice": False,
             }
@@ -2483,6 +3549,383 @@ def _employee_lookup(session: Session) -> dict[str, EmployeeRow]:
     }
 
 
+def _find_employee_by_code(
+    employees: Mapping[str, EmployeeRow], code: str
+) -> EmployeeRow | None:
+    """Exact code first; else a unique match ignoring leading zeros (Excel drops them)."""
+    key = code.casefold()
+    if key in employees or not key:
+        return employees.get(key)
+    bare = key.lstrip("0")
+    matches = [employee for k, employee in employees.items() if k.lstrip("0") == bare]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _import_decimal(value: object, label: str, default: Decimal | None = None) -> Decimal:
+    """Parse a workbook number with a message an HR user can act on."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        if default is None:
+            raise ValueError(f"{label} is required.")
+        return default
+    text = str(value).strip()
+    if re.fullmatch(r"-?\d{1,3}(,\d{3})+(\.\d+)?", text):
+        text = text.replace(",", "")
+    try:
+        number = Decimal(text)
+    except InvalidOperation as exc:
+        raise ValueError(f"{label} must be a number (found '{value}').") from exc
+    if not number.is_finite():
+        raise ValueError(f"{label} must be a number (found '{value}').")
+    return number
+
+
+# Employee Excel columns that feed Lookups master data (same workbook → masters + people).
+_EMPLOYEE_LOOKUP_FIELDS: tuple[tuple[str, str], ...] = (
+    ("department", "departments"),
+    ("emp_department", "emp_departments"),
+    ("designation", "designations"),
+    ("nationality", "nationalities"),
+    ("pay_group", "pay_groups"),
+    ("sub_section", "sub_sections"),
+    ("repair_center", "repair_centers"),
+)
+
+
+def _lookup_code_from_value(value: str) -> str:
+    """Stable lookup code: keep short codes; slug longer display names (DB max 30)."""
+    raw = value.strip()
+    if re.fullmatch(r"[A-Za-z0-9_-]{1,30}", raw):
+        return raw
+    slug = re.sub(r"[^A-Za-z0-9]+", "_", raw).strip("_").upper()
+    return (slug or "VAL")[:30]
+
+
+def _find_lookup(
+    session: Session, *, lookup_type: str, value: str
+) -> LookupRow | None:
+    needle = value.strip()
+    if not needle:
+        return None
+    return session.scalar(
+        select(LookupRow)
+        .where(
+            LookupRow.lookup_type == lookup_type,
+            LookupRow.deleted_at.is_(None),
+            or_(
+                func.upper(LookupRow.code) == needle.upper(),
+                func.upper(LookupRow.name) == needle.upper(),
+            ),
+        )
+        .limit(1)
+    )
+
+
+def _plan_lookups_from_employee_records(
+    session: Session, records: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Propose lookup INSERT/UPDATE from distinct employee master columns (Dayforce-style)."""
+    proposals: dict[tuple[str, str], dict[str, Any]] = {}
+    for record in records:
+        for field, lookup_type in _EMPLOYEE_LOOKUP_FIELDS:
+            raw = record.get(field)
+            if raw is None:
+                continue
+            value = str(raw).strip()
+            if not value:
+                continue
+            existing = _find_lookup(session, lookup_type=lookup_type, value=value)
+            if existing is not None:
+                key = (lookup_type, existing.code.upper())
+                if key in proposals and proposals[key]["action"] == "INSERT":
+                    continue
+                new_name = value if value.upper() != existing.code.upper() else existing.name
+                if new_name != existing.name:
+                    proposals[key] = {
+                        "lookup_type": lookup_type,
+                        "code": existing.code,
+                        "name": new_name,
+                        "action": "UPDATE",
+                        "message": f"Update {lookup_type} {existing.code} name → {new_name}",
+                    }
+                else:
+                    proposals.setdefault(
+                        key,
+                        {
+                            "lookup_type": lookup_type,
+                            "code": existing.code,
+                            "name": existing.name,
+                            "action": "UNCHANGED",
+                            "message": f"{lookup_type} {existing.code} already exists",
+                        },
+                    )
+                continue
+            code = _lookup_code_from_value(value)
+            # Avoid colliding with an existing code that matched a different name path.
+            conflict = session.scalar(
+                select(LookupRow).where(
+                    LookupRow.lookup_type == lookup_type,
+                    func.upper(LookupRow.code) == code.upper(),
+                    LookupRow.deleted_at.is_(None),
+                )
+            )
+            if conflict is not None:
+                key = (lookup_type, conflict.code.upper())
+                proposals.setdefault(
+                    key,
+                    {
+                        "lookup_type": lookup_type,
+                        "code": conflict.code,
+                        "name": conflict.name,
+                        "action": "UNCHANGED",
+                        "message": f"{lookup_type} {conflict.code} already exists",
+                    },
+                )
+                continue
+            key = (lookup_type, code.upper())
+            if key in proposals:
+                continue
+            proposals[key] = {
+                "lookup_type": lookup_type,
+                "code": code,
+                "name": value,
+                "action": "INSERT",
+                "message": f"Create {lookup_type} {code} ({value})",
+            }
+    order = {"INSERT": 0, "UPDATE": 1, "UNCHANGED": 2}
+    return sorted(
+        proposals.values(),
+        key=lambda row: (order.get(str(row["action"]), 9), row["lookup_type"], row["code"]),
+    )
+
+
+def _apply_lookup_proposals(
+    session: Session, proposals: list[dict[str, Any]]
+) -> dict[str, int]:
+    """Persist INSERT/UPDATE lookup proposals; return counts."""
+    now = datetime.now(UTC)
+    created = 0
+    updated = 0
+    for item in proposals:
+        action = item.get("action")
+        lookup_type = str(item["lookup_type"])
+        code = str(item["code"])
+        name = str(item["name"])
+        if action == "INSERT":
+            session.add(
+                LookupRow(
+                    id=str(uuid4()),
+                    lookup_type=lookup_type,
+                    code=code,
+                    name=name,
+                    active=True,
+                    version=1,
+                    created_at=now,
+                    updated_at=now,
+                    deleted_at=None,
+                )
+            )
+            created += 1
+        elif action == "UPDATE":
+            existing = session.scalar(
+                select(LookupRow).where(
+                    LookupRow.lookup_type == lookup_type,
+                    func.upper(LookupRow.code) == code.upper(),
+                    LookupRow.deleted_at.is_(None),
+                )
+            )
+            if existing is None:
+                continue
+            existing.name = name
+            existing.active = True
+            existing.updated_at = now
+            existing.version += 1
+            updated += 1
+    if created or updated:
+        session.flush()
+    return {"lookups_created": created, "lookups_updated": updated}
+
+
+# Pay group is stored as the lookup *code* (Rates scope_id alignment).
+_LOOKUP_CODE_STORAGE_FIELDS = frozenset({"pay_group"})
+# Nationality keeps the workbook display value as-is: live masters and reports
+# group on the Focus Soft names, and seeded nationality codes must not rewrite them.
+_LOOKUP_RAW_STORAGE_FIELDS = frozenset({"nationality"})
+# Every other lookup-backed employee column (department, emp_department,
+# designation, sub_section, repair_center) stores the lookup *display name* —
+# the same text shown on master, reports, print sheets, and filters.
+
+
+def _canonicalize_employee_lookup_fields(
+    session: Session, fields: dict[str, Any]
+) -> dict[str, Any]:
+    """Resolve free-text master columns against Lookups after sync.
+
+    Storage convention: pay group → lookup code (rates reference codes);
+    nationality → raw workbook text; department/emp department/designation/
+    sub section/repair center → lookup display name (one display convention).
+    """
+    out = dict(fields)
+    for field, lookup_type in _EMPLOYEE_LOOKUP_FIELDS:
+        raw = out.get(field)
+        if raw is None:
+            continue
+        value = str(raw).strip()
+        if not value:
+            out[field] = ""
+            continue
+        if field in _LOOKUP_RAW_STORAGE_FIELDS:
+            out[field] = value
+            continue
+        existing = _find_lookup(session, lookup_type=lookup_type, value=value)
+        if existing is not None:
+            out[field] = (
+                existing.code if field in _LOOKUP_CODE_STORAGE_FIELDS else existing.name
+            )
+            continue
+        out[field] = (
+            _lookup_code_from_value(value)
+            if field in _LOOKUP_CODE_STORAGE_FIELDS
+            else value
+        )
+    return out
+
+
+def _company_label_key(value: str) -> str:
+    """Normalize company labels from Focus Soft Excel (strip legal suffixes)."""
+    text = str(value or "").strip().lower()
+    # Strip legal forms before alnum collapse so "W.L.L." / "B.S.C." match.
+    text = re.sub(
+        r"\b(w\.?\s*l\.?\s*l\.?|b\.?\s*s\.?\s*c\.?|llc|ltd|limited|co\.?|company|corp\.?|inc\.?)\b",
+        " ",
+        text,
+    )
+    text = re.sub(r"[^a-z0-9]+", " ", text)
+    text = re.sub(r"\b(w\s*l\s*l|b\s*s\s*c)\b", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _find_company_by_ref(session: Session, raw: str) -> CompanyRow | None:
+    """Match company by id, code, or name (Focus Soft Company column)."""
+    needle = str(raw or "").strip()
+    if not needle:
+        return None
+    if is_company_id(needle):
+        try:
+            cid = coerce_company_id(needle)
+        except ValueError:
+            cid = needle
+        hit = session.get(CompanyRow, cid)
+        if hit is not None and hit.deleted_at is None:
+            return hit
+    upper = needle.upper()
+    by_code = session.scalar(
+        select(CompanyRow)
+        .where(
+            CompanyRow.deleted_at.is_(None),
+            func.upper(CompanyRow.code) == upper,
+        )
+        .limit(1)
+    )
+    if by_code is not None:
+        return by_code
+    by_name = session.scalar(
+        select(CompanyRow)
+        .where(
+            CompanyRow.deleted_at.is_(None),
+            func.upper(CompanyRow.name) == upper,
+        )
+        .limit(1)
+    )
+    if by_name is not None:
+        return by_name
+    want = _company_label_key(needle)
+    if not want:
+        return None
+    for company in session.scalars(
+        select(CompanyRow).where(CompanyRow.deleted_at.is_(None))
+    ):
+        if _company_label_key(company.name) == want or _company_label_key(company.code) == want:
+            return company
+    return None
+
+
+def _ensure_company_from_import_ref(
+    session: Session, raw: str, *, create: bool
+) -> tuple[str | None, str | None]:
+    """Resolve Excel company ref to id; optionally auto-create company master.
+
+    Returns (company_id, error_message).
+    """
+    needle = str(raw or "").strip()
+    if not needle:
+        default = session.get(CompanyRow, DEFAULT_COMPANY_ID)
+        if default is not None and default.deleted_at is None:
+            return DEFAULT_COMPANY_ID, None
+        sole = session.scalar(
+            select(CompanyRow)
+            .where(CompanyRow.deleted_at.is_(None), CompanyRow.active == true())
+            .order_by(CompanyRow.code)
+            .limit(1)
+        )
+        if sole is not None:
+            return str(sole.id), None
+        return None, "No company exists to attach employees."
+    existing = _find_company_by_ref(session, needle)
+    if existing is not None:
+        return str(existing.id), None
+    if is_company_id(needle):
+        return None, f"Company reference '{needle}' does not exist."
+    if not create:
+        return None, (
+            f"Company '{needle}' was not found. Import will create it on commit, "
+            "or create the company master first."
+        )
+    now = datetime.now(UTC)
+    new_id = allocate_next_company_id(session)
+    code = _lookup_code_from_value(needle)[:30]
+    # Avoid unique code collisions.
+    conflict = session.scalar(
+        select(CompanyRow).where(
+            func.upper(CompanyRow.code) == code.upper(),
+            CompanyRow.deleted_at.is_(None),
+        )
+    )
+    if conflict is not None:
+        code = f"{code[:26]}_{new_id}"[:30]
+    session.add(
+        CompanyRow(
+            id=new_id,
+            code=code,
+            name=needle[:200],
+            currency="BHD",
+            active=True,
+            version=1,
+            created_at=now,
+            updated_at=now,
+            deleted_at=None,
+        )
+    )
+    session.flush()
+    return new_id, None
+
+
+def _normalize_employee_import_record(
+    session: Session, record: dict[str, Any], *, create_company: bool
+) -> dict[str, Any]:
+    """Resolve Focus Soft company names before EmployeeCreate validation."""
+    out = dict(record)
+    raw_company = out.get("company_id")
+    company_id, error = _ensure_company_from_import_ref(
+        session, str(raw_company or ""), create=create_company
+    )
+    if company_id is not None:
+        out["company_id"] = company_id
+        out.pop("_company_error", None)
+    else:
+        out["_company_error"] = error or "Company reference does not exist."
+    return out
+
+
 def _preview_employee_import(
     session: Session, records: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -2491,8 +3934,10 @@ def _preview_employee_import(
     seen_codes: set[tuple[str, str]] = set()
     active_codes: set[tuple[str, str]] = set()
     soft_deleted_codes: set[tuple[str, str]] = set()
+    code_to_companies: dict[str, list[str]] = {}
     for employee in session.scalars(select(EmployeeRow)):
         key = (str(employee.company_id), employee.code.casefold())
+        code_to_companies.setdefault(employee.code.casefold(), []).append(str(employee.company_id))
         if employee.deleted_at is None:
             active_codes.add(key)
         else:
@@ -2500,10 +3945,56 @@ def _preview_employee_import(
     for record in records:
         row_number = int(record.get("_row") or 0)
         try:
+            normalized = _normalize_employee_import_record(
+                session, record, create_company=False
+            )
+            company_error = normalized.pop("_company_error", None)
+            # Preview: if company name is unknown, plan auto-create and use a temp id slot
+            # only when the raw value is a display name (not a missing 4-digit/UUID).
+            raw_company = str(record.get("company_id") or "").strip()
+            if company_error and raw_company and not is_company_id(raw_company):
+                # Will be created on commit — treat as READY for new company path.
+                # Match existing employees by unique code across companies for UPDATE.
+                code_key = str(record.get("code") or "").casefold()
+                companies_for_code = [
+                    cid
+                    for cid in code_to_companies.get(code_key, [])
+                    if (cid, code_key) in active_codes or (cid, code_key) in soft_deleted_codes
+                ]
+                if len(companies_for_code) == 1:
+                    normalized["company_id"] = companies_for_code[0]
+                    company_error = None
+                else:
+                    # Placeholder: validate other fields with default company then rewrite message.
+                    normalized["company_id"] = DEFAULT_COMPANY_ID
+                    if session.get(CompanyRow, DEFAULT_COMPANY_ID) is None:
+                        sole = session.scalar(
+                            select(CompanyRow)
+                            .where(CompanyRow.deleted_at.is_(None))
+                            .order_by(CompanyRow.code)
+                            .limit(1)
+                        )
+                        if sole is not None:
+                            normalized["company_id"] = str(sole.id)
+            if company_error and is_company_id(raw_company):
+                preview_rows.append(
+                    {
+                        "row": row_number,
+                        "code": record.get("code"),
+                        "full_name": record.get("full_name"),
+                        "company_id": raw_company,
+                        "severity": "ERROR",
+                        "status": "ERROR",
+                        "message": company_error,
+                        "selected": False,
+                        "action": None,
+                    }
+                )
+                continue
             candidate = EmployeeCreate.model_validate(
                 {
                     key: value
-                    for key, value in record.items()
+                    for key, value in normalized.items()
                     if value is not None
                     and key
                     not in {
@@ -2514,9 +4005,62 @@ def _preview_employee_import(
                         "status",
                         "message",
                         "action",
+                        "_company_error",
                     }
                 }
             )
+            # Preserve Excel company display name for commit auto-create when unresolved.
+            if company_error and raw_company and not is_company_id(raw_company):
+                # Mark as insert under to-be-created company; commit resolves for real.
+                dump = candidate.model_dump(mode="json")
+                dump["company_id"] = raw_company  # commit path re-resolves / creates
+                key = ("__new__:" + raw_company.casefold(), candidate.code.casefold())
+                duplicate_file = key in seen_codes
+                if duplicate_file:
+                    preview_rows.append(
+                        {
+                            "row": row_number,
+                            **dump,
+                            "severity": "ERROR",
+                            "status": "ERROR",
+                            "message": "Duplicate employee code inside this Excel file.",
+                            "selected": False,
+                            "action": None,
+                        }
+                    )
+                else:
+                    seen_codes.add(key)
+                    code_key = candidate.code.casefold()
+                    companies_for_code = code_to_companies.get(code_key, [])
+                    active_hits = [c for c in companies_for_code if (c, code_key) in active_codes]
+                    if len(active_hits) == 1:
+                        dump["company_id"] = active_hits[0]
+                        preview_rows.append(
+                            {
+                                "row": row_number,
+                                **dump,
+                                "severity": "READY",
+                                "status": "READY",
+                                "message": "Ready to update existing employee.",
+                                "selected": True,
+                                "action": "UPDATE",
+                            }
+                        )
+                    else:
+                        preview_rows.append(
+                            {
+                                "row": row_number,
+                                **dump,
+                                "severity": "READY",
+                                "status": "READY",
+                                "message": (
+                                    f"Ready for import (company '{raw_company}' will be created)."
+                                ),
+                                "selected": True,
+                                "action": "INSERT",
+                            }
+                        )
+                continue
             key = (str(candidate.company_id), candidate.code.casefold())
             duplicate_file = key in seen_codes
             if session.get(CompanyRow, str(candidate.company_id)) is None:
@@ -2591,13 +4135,28 @@ def _preview_employee_import(
     return preview_rows
 
 
+def _opening_days_error(opening_days: Decimal, paid_days: Decimal, limit: int) -> str | None:
+    """Message when opening or paid days fall outside 0..max_balance_days, else None."""
+    if opening_days < 0 or opening_days > limit:
+        return f"Opening days must be between 0 and {limit} (the maximum balance in Settings)."
+    if paid_days < 0 or paid_days > limit:
+        return f"Paid days must be between 0 and {limit} (the maximum balance in Settings)."
+    return None
+
+
+def _check_opening_days(session: Session, opening_days: Decimal, paid_days: Decimal) -> None:
+    message = _opening_days_error(opening_days, paid_days, load_policy(session).max_balance_days)
+    if message is not None:
+        raise DomainError("opening_days_out_of_range", message)
+
+
 def _preview_opening_balance_import(
     session: Session, records: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """Validate opening-balance workbook rows for preview and selection."""
     employees = _employee_lookup(session)
-    rate = _preference_decimal(session, "global_company_preference_rate", Decimal("150"))
-    maximum_payout = Decimal(str(rate or "150"))
+    rate = global_max_payout(session)
+    max_days = load_policy(session).max_balance_days
     preview_rows: list[dict[str, Any]] = []
     seen_keys: set[tuple[str, int]] = set()
     existing_balances = {
@@ -2610,24 +4169,31 @@ def _preview_opening_balance_import(
         row_number = int(record.get("_row") or 0)
         employee_code = str(record.get("employee_code") or "").strip()
         try:
-            balance_year = int(record["balance_year"])
+            year_value = _import_decimal(record.get("balance_year"), "Balance year")
+            if year_value != year_value.to_integral_value():
+                raise ValueError("Balance year must be a whole year such as 2026.")
+            balance_year = int(year_value)
             if balance_year < 2000 or balance_year > 2200:
-                raise ValueError("balance_year must be between 2000 and 2200.")
-            opening_days = Decimal(str(record["opening_days"]))
-            paid_days = Decimal(str(record.get("paid_days") or "0"))
-            if opening_days < 0 or opening_days > 60:
-                raise ValueError("opening_days must be between 0 and 60.")
-            if paid_days < 0 or paid_days > 60:
-                raise ValueError("paid_days must be between 0 and 60.")
-            maximum_payout = Decimal(str(record.get("maximum_payout") or rate or "150"))
-            opening_amount = record.get("opening_amount")
-            if opening_amount in (None, ""):
-                opening_amount = fn_atlas_airfare_amount(opening_days, maximum_payout)
+                raise ValueError("Balance year must be between 2000 and 2200.")
+            opening_days = _import_decimal(record.get("opening_days"), "Opening days")
+            paid_days = _import_decimal(record.get("paid_days"), "Paid days", Decimal("0"))
+            days_error = _opening_days_error(opening_days, paid_days, max_days)
+            if days_error is not None:
+                raise ValueError(days_error)
+            maximum_payout = _import_decimal(
+                record.get("maximum_payout"), "Maximum payout", rate
+            )
+            if record.get("opening_amount") in (None, ""):
+                opening_amount = fn_atlas_airfare_amount(
+                    opening_days, maximum_payout, Decimal(max_days)
+                )
             else:
-                opening_amount = Decimal(str(opening_amount))
+                opening_amount = _import_decimal(record.get("opening_amount"), "Opening amount")
             if opening_amount < 0 or maximum_payout < 0:
                 raise ValueError("Amounts must be zero or greater.")
-            employee = employees.get(employee_code.casefold())
+            employee = _find_employee_by_code(employees, employee_code)
+            if employee is not None:
+                employee_code = employee.code
             duplicate_file = (employee_code.casefold(), balance_year) in seen_keys
             if not employee_code:
                 message = "Employee code is required."
@@ -2705,6 +4271,7 @@ def _ensure_employee_hcm_columns(bind: Any) -> None:
     existing = {column["name"] for column in inspector.get_columns("employees")}
     dialect = bind.dialect.name
     additions: list[tuple[str, str]] = [
+        ("emp_department", "VARCHAR(100) NOT NULL DEFAULT ''"),
         ("designation", "VARCHAR(100) NOT NULL DEFAULT ''"),
         ("nationality", "VARCHAR(100) NOT NULL DEFAULT ''"),
         ("sub_section", "VARCHAR(100) NOT NULL DEFAULT ''"),
@@ -2725,8 +4292,14 @@ def _ensure_employee_hcm_columns(bind: Any) -> None:
         ("origin_country", "VARCHAR(100) NOT NULL DEFAULT ''"),
         ("employment_status", "VARCHAR(40) NOT NULL DEFAULT 'active'"),
         ("monthly_salary", "DECIMAL(19,4) NULL"),
+        ("basic_salary", "DECIMAL(19,4) NULL"),
+        ("hra", "DECIMAL(19,4) NULL"),
+        ("special_duty_allowance", "DECIMAL(19,4) NULL"),
         ("probation_end_date", "DATE NULL"),
         ("whatsapp_mobile", "VARCHAR(32) NOT NULL DEFAULT ''"),
+        ("position_id", "VARCHAR(36) NULL"),
+        ("sio_number", "VARCHAR(40) NOT NULL DEFAULT ''"),
+        ("bank_iban", "VARCHAR(64) NOT NULL DEFAULT ''"),
     ]
     with bind.begin() as connection:
         for name, ddl in additions:
@@ -2736,6 +4309,14 @@ def _ensure_employee_hcm_columns(bind: Any) -> None:
                 connection.execute(text(f"ALTER TABLE employees ADD {name} {ddl}"))
             else:
                 connection.execute(text(f"ALTER TABLE employees ADD COLUMN {name} {ddl}"))
+            # Prior monthly_salary was treated as Basic — seed the component column once.
+            if name == "basic_salary":
+                connection.execute(
+                    text(
+                        "UPDATE employees SET basic_salary = monthly_salary "
+                        "WHERE basic_salary IS NULL AND monthly_salary IS NOT NULL"
+                    )
+                )
         # Focus Soft "Reporting To" stores a display name, not a 36-char id.
         if dialect == "mssql" and "reporting_officer_id" in existing:
             connection.execute(
@@ -2792,6 +4373,10 @@ def _ensure_tt_alert_settings_columns(bind: Any) -> None:
     dialect = bind.dialect.name
     additions: list[tuple[str, str]] = [
         ("alert_buffer_minutes", "INT NOT NULL DEFAULT 15"),
+        ("late_after_minutes", "INT NOT NULL DEFAULT 15"),
+        ("early_out_grace_minutes", "INT NOT NULL DEFAULT 15"),
+        ("extra_whatsapp", "NVARCHAR(MAX) NOT NULL DEFAULT ''" if dialect == "mssql" else "TEXT NOT NULL DEFAULT ''"),
+        ("auto_jobs_json", "NVARCHAR(MAX) NOT NULL DEFAULT ''" if dialect == "mssql" else "TEXT NOT NULL DEFAULT ''"),
     ]
     with bind.begin() as connection:
         for name, ddl in additions:
@@ -2803,6 +4388,150 @@ def _ensure_tt_alert_settings_columns(bind: Any) -> None:
                 connection.execute(
                     text(f"ALTER TABLE tt_company_alert_settings ADD COLUMN {name} {ddl}")
                 )
+
+
+def _ensure_tt_workplace_tables(bind: Any) -> None:
+    """Create SAP-parity workplace tables if missing (absence / eval / corrections / OT)."""
+    from airfare_management.infrastructure.time_tracking_schema import (
+        TtAbsenceRow,
+        TtCorrectionRequestRow,
+        TtEvalMessageRow,
+        TtOtRequestRow,
+    )
+
+    for table in (
+        TtAbsenceRow.__table__,
+        TtEvalMessageRow.__table__,
+        TtCorrectionRequestRow.__table__,
+        TtOtRequestRow.__table__,
+    ):
+        table.create(bind, checkfirst=True)
+
+
+def _ensure_hrms_tables(bind: Any) -> None:
+    """Create HRMS add-on tables (OM, leave, exit, talent) if missing."""
+    from airfare_management.infrastructure.hrms_schema import (
+        HrmsAppraisalCycleRow,
+        HrmsAppraisalRow,
+        HrmsCandidateRow,
+        HrmsJobRow,
+        HrmsLeaveBalanceRow,
+        HrmsLeaveRequestRow,
+        HrmsLeaveTypeRow,
+        HrmsOnboardingTaskRow,
+        HrmsOrgUnitRow,
+        HrmsPositionRow,
+        HrmsResignationRow,
+    )
+
+    for table in (
+        HrmsOrgUnitRow.__table__,
+        HrmsPositionRow.__table__,
+        HrmsLeaveTypeRow.__table__,
+        HrmsLeaveBalanceRow.__table__,
+        HrmsLeaveRequestRow.__table__,
+        HrmsResignationRow.__table__,
+        HrmsJobRow.__table__,
+        HrmsCandidateRow.__table__,
+        HrmsOnboardingTaskRow.__table__,
+        HrmsAppraisalCycleRow.__table__,
+        HrmsAppraisalRow.__table__,
+    ):
+        table.create(bind, checkfirst=True)
+
+
+def _ensure_payroll_tables(bind: Any) -> None:
+    """Create Smart Payroll document tables if missing."""
+    from airfare_management.infrastructure.payroll_schema import (
+        PayrollAssignmentRow,
+        PayrollComponentRow,
+        PayrollInputRow,
+        PayrollPayslipLineRow,
+        PayrollPayslipRow,
+        PayrollPeriodRow,
+        PayrollRunRow,
+        PayrollStructureLineRow,
+        PayrollStructureRow,
+    )
+
+    for table in (
+        PayrollComponentRow.__table__,
+        PayrollStructureRow.__table__,
+        PayrollStructureLineRow.__table__,
+        PayrollAssignmentRow.__table__,
+        PayrollPeriodRow.__table__,
+        PayrollRunRow.__table__,
+        PayrollInputRow.__table__,
+        PayrollPayslipRow.__table__,
+        PayrollPayslipLineRow.__table__,
+    ):
+        table.create(bind, checkfirst=True)
+
+    inspector = inspect(bind)
+    tables = set(inspector.get_table_names())
+    dialect = bind.dialect.name
+    flag = "BIT" if dialect == "mssql" else "BOOLEAN"
+    wanted: dict[str, list[tuple[str, str]]] = {
+        "hrms_leave_type": [
+            ("accrual_mode", "VARCHAR(20) NOT NULL DEFAULT 'upfront'"),
+            ("min_notice_days", "INT NOT NULL DEFAULT 0"),
+            ("max_days_per_request", "INT NOT NULL DEFAULT 0"),
+            ("allow_negative_balance", f"{flag} NOT NULL DEFAULT 0"),
+            ("allow_backdated", f"{flag} NOT NULL DEFAULT 0"),
+        ]
+    }
+    with bind.begin() as connection:
+        for table, additions in wanted.items():
+            if table not in tables:
+                continue
+            existing = {column["name"] for column in inspector.get_columns(table)}
+            for name, ddl in additions:
+                if name in existing:
+                    continue
+                keyword = "ADD" if dialect == "mssql" else "ADD COLUMN"
+                connection.execute(text(f"ALTER TABLE {table} {keyword} {name} {ddl}"))
+
+
+def _ensure_tt_shift_columns(bind: Any) -> None:
+    """Additive shift-master columns (shift type, weekly off, overtime) and attendance overtime."""
+    inspector = inspect(bind)
+    tables = set(inspector.get_table_names())
+    dialect = bind.dialect.name
+    flag = "BIT" if dialect == "mssql" else "BOOLEAN"
+    wanted: dict[str, list[tuple[str, str]]] = {
+        "tt_shift": [
+            ("shift_type", "VARCHAR(10) NOT NULL DEFAULT 'regular'"),
+            ("weekly_off_days", "VARCHAR(30) NOT NULL DEFAULT ''"),
+            ("ot_enabled", f"{flag} NOT NULL DEFAULT 0"),
+            ("ot_min_minutes", "INT NOT NULL DEFAULT 30"),
+            ("ot_max_minutes", "INT NOT NULL DEFAULT 0"),
+            ("ot_after_minutes", "INT NOT NULL DEFAULT 0"),
+            ("ot_before_shift", f"{flag} NOT NULL DEFAULT 0"),
+            ("full_day_minutes", "INT NOT NULL DEFAULT 360"),
+        ],
+        "tt_attendance_day": [
+            ("overtime_minutes", "INT NOT NULL DEFAULT 0"),
+            ("approved_overtime_minutes", "INT NOT NULL DEFAULT 0"),
+        ],
+    }
+    with bind.begin() as connection:
+        for table, additions in wanted.items():
+            if table not in tables:
+                continue
+            existing = {column["name"] for column in inspector.get_columns(table)}
+            for name, ddl in additions:
+                if name in existing:
+                    continue
+                keyword = "ADD" if dialect == "mssql" else "ADD COLUMN"
+                connection.execute(text(f"ALTER TABLE {table} {keyword} {name} {ddl}"))
+                # Preserve prior Half Day threshold (was Focus full-day min).
+                if table == "tt_shift" and name == "full_day_minutes":
+                    connection.execute(
+                        text(
+                            "UPDATE tt_shift SET full_day_minutes = half_day_minutes "
+                            "WHERE half_day_minutes > 0"
+                        )
+                    )
 
 
 def _ensure_ticket_leave_columns(bind: Any) -> None:
@@ -2824,6 +4553,430 @@ def _ensure_ticket_leave_columns(bind: Any) -> None:
                 connection.execute(text(f"ALTER TABLE tickets ADD {name} {ddl}"))
             else:
                 connection.execute(text(f"ALTER TABLE tickets ADD COLUMN {name} {ddl}"))
+
+
+def _ensure_leave_return_outcome_column(bind: Any) -> None:
+    """Additive: leave_returns.outcome (returned | cancelled) for employee-cancel disposition."""
+    inspector = inspect(bind)
+    if "leave_returns" not in inspector.get_table_names():
+        return
+    existing = {column["name"] for column in inspector.get_columns("leave_returns")}
+    if "outcome" in existing:
+        return
+    keyword = "ADD" if bind.dialect.name == "mssql" else "ADD COLUMN"
+    # Default returned so historical rows stay “back from leave”.
+    ddl = "VARCHAR(20) NOT NULL DEFAULT 'returned'"
+    with bind.begin() as connection:
+        connection.execute(text(f"ALTER TABLE leave_returns {keyword} outcome {ddl}"))
+
+
+def _ensure_loan_repayment_columns(bind: Any) -> None:
+    """Add the repayment basis (tenure vs fixed EMI) column on existing loans tables."""
+    inspector = inspect(bind)
+    if "loans" not in inspector.get_table_names():
+        return
+    existing = {column["name"] for column in inspector.get_columns("loans")}
+    if "repayment_basis" in existing:
+        return
+    keyword = "ADD" if bind.dialect.name == "mssql" else "ADD COLUMN"
+    with bind.begin() as connection:
+        connection.execute(text(f"ALTER TABLE loans {keyword} repayment_basis VARCHAR(12) NULL"))
+
+
+def _ensure_user_iam_columns(bind: Any) -> None:
+    """Add IAM security / company columns on existing users tables."""
+    inspector = inspect(bind)
+    if "users" not in inspector.get_table_names():
+        return
+    existing = {column["name"] for column in inspector.get_columns("users")}
+    dialect = bind.dialect.name
+    additions: list[tuple[str, str]] = [
+        ("last_login_at", "DATETIME NULL" if dialect != "mssql" else "DATETIMEOFFSET NULL"),
+        (
+            "failed_login_count",
+            "INTEGER NOT NULL DEFAULT 0" if dialect != "mssql" else "INT NOT NULL DEFAULT 0",
+        ),
+        ("locked_until", "DATETIME NULL" if dialect != "mssql" else "DATETIMEOFFSET NULL"),
+        (
+            "must_change_password",
+            "BOOLEAN NOT NULL DEFAULT 0"
+            if dialect != "mssql"
+            else "BIT NOT NULL DEFAULT 0",
+        ),
+        ("company_id", "VARCHAR(36) NULL"),
+    ]
+    with bind.begin() as connection:
+        for name, ddl in additions:
+            if name in existing:
+                continue
+            if dialect == "mssql":
+                connection.execute(text(f"ALTER TABLE users ADD {name} {ddl}"))
+            else:
+                connection.execute(text(f"ALTER TABLE users ADD COLUMN {name} {ddl}"))
+
+
+def _ensure_role_acl_columns(bind: Any) -> None:
+    """Add screen/report ACL JSON columns on role_definitions."""
+    inspector = inspect(bind)
+    if "role_definitions" not in inspector.get_table_names():
+        return
+    existing = {column["name"] for column in inspector.get_columns("role_definitions")}
+    dialect = bind.dialect.name
+    additions: list[tuple[str, str]] = [
+        ("screen_acl", "NVARCHAR(MAX) NULL" if dialect == "mssql" else "TEXT"),
+        ("report_acl", "NVARCHAR(MAX) NULL" if dialect == "mssql" else "TEXT"),
+    ]
+    with bind.begin() as connection:
+        for name, ddl in additions:
+            if name in existing:
+                continue
+            if dialect == "mssql":
+                connection.execute(text(f"ALTER TABLE role_definitions ADD {name} {ddl}"))
+            else:
+                connection.execute(text(f"ALTER TABLE role_definitions ADD COLUMN {name} {ddl}"))
+
+
+def _ensure_ess_request_columns(bind: Any) -> None:
+    """Add leave window, return trip and ticket link columns on existing ess_requests."""
+    inspector = inspect(bind)
+    if "ess_requests" not in inspector.get_table_names():
+        return
+    existing = {column["name"] for column in inspector.get_columns("ess_requests")}
+    dialect = bind.dialect.name
+    additions: list[tuple[str, str]] = [
+        ("trip_type", "VARCHAR(12) NULL"),
+        ("return_date", "DATE NULL"),
+        ("leave_start_date", "DATE NULL"),
+        ("leave_end_date", "DATE NULL"),
+        ("ticket_id", "VARCHAR(36) NULL"),
+    ]
+    with bind.begin() as connection:
+        for name, ddl in additions:
+            if name in existing:
+                continue
+            if dialect == "mssql":
+                connection.execute(text(f"ALTER TABLE ess_requests ADD {name} {ddl}"))
+            else:
+                connection.execute(text(f"ALTER TABLE ess_requests ADD COLUMN {name} {ddl}"))
+
+
+_ESS_FIELDS = (
+    "id",
+    "employee_id",
+    "request_type",
+    "trip_type",
+    "travel_date",
+    "return_date",
+    "leave_start_date",
+    "leave_end_date",
+    "origin_code",
+    "destination_code",
+    "status",
+    "notes",
+    "ticket_id",
+    "version",
+    "created_at",
+)
+
+
+def _ess_request_rows(session: Session, items: list[EssRequestRow]) -> list[dict[str, Any]]:
+    """ESS requests with employee name/code, inclusive leave days and the linked ticket."""
+    employee_ids = {item.employee_id for item in items}
+    ticket_ids = {item.ticket_id for item in items if item.ticket_id}
+    employees = (
+        {e.id: e for e in session.scalars(select(EmployeeRow).where(EmployeeRow.id.in_(employee_ids)))}
+        if employee_ids
+        else {}
+    )
+    tickets = (
+        {
+            t.id: t
+            for t in session.scalars(
+                select(TicketRow).where(TicketRow.id.in_(ticket_ids), TicketRow.deleted_at.is_(None))
+            )
+        }
+        if ticket_ids
+        else {}
+    )
+    rows: list[dict[str, Any]] = []
+    for item in items:
+        employee = employees.get(item.employee_id)
+        ticket = tickets.get(item.ticket_id) if item.ticket_id else None
+        leave_days = (
+            (item.leave_end_date - item.leave_start_date).days + 1
+            if item.leave_start_date is not None and item.leave_end_date is not None
+            else None
+        )
+        rows.append(
+            {
+                **_row(item, *_ESS_FIELDS),
+                "trip_type": item.trip_type or "ROUND_TRIP",
+                "employee_name": employee.full_name if employee else None,
+                "employee_code": employee.code if employee else None,
+                "employee_whatsapp_on_file": bool(
+                    employee is not None and _parse_whatsapp_recipients(employee.whatsapp_mobile or "")
+                ),
+                "leave_days": leave_days,
+                "ticket_code": ticket.ticket_code if ticket else None,
+                "ticket_status": ticket.status if ticket else None,
+            }
+        )
+    return rows
+
+
+def _ess_approver_numbers(session: Session, employee: EmployeeRow) -> list[str]:
+    """Approver audience for ESS — Reporting-to from Employee Master first.
+
+    Reporting manager WhatsApp always comes from the officer's employee master
+    row. Settings HR / MD / org-manager lists remain additional recipients.
+    """
+    from airfare_management.application.allocation_whatsapp import load_wa_distribution
+
+    distribution = load_wa_distribution(session, company_id=employee.company_id)
+    officer = _resolve_reporting_officer_row(session, employee)
+    officer_nums = _parse_whatsapp_recipients(
+        getattr(officer, "whatsapp_mobile", "") or "" if officer is not None else ""
+    )
+    return _parse_whatsapp_recipients(
+        officer_nums,
+        list(distribution.managers),
+        list(distribution.hr),
+        list(distribution.md),
+    )
+
+
+def _ticket_edit_has_changes(
+    item: TicketRow,
+    payload: "TicketUpdate",
+    *,
+    drawn: Decimal,
+) -> bool:
+    """True when persisted ticket fields differ from the PUT payload (CR: no WA on no-op)."""
+    handling = payload.excess_handling
+    if handling == "LOAN":
+        handling = "CONVERT_TO_LOAN"
+    item_handling = (item.excess_handling or "SELF_PAID").upper()
+    if item_handling == "LOAN":
+        item_handling = "CONVERT_TO_LOAN"
+    pairs: list[tuple[Any, Any]] = [
+        (item.travel_date, payload.travel_date),
+        ((item.origin_code or "").upper(), payload.origin_code.upper()),
+        ((item.destination_code or "").upper(), payload.destination_code.upper()),
+        (item.ticket_cost, payload.ticket_cost),
+        (item.entitlement, drawn),
+        (item_handling, handling),
+        ((item.notes or "").strip(), (payload.notes or "").strip()),
+        (item.leave_start_date, payload.leave_start_date),
+        (item.leave_end_date, payload.leave_end_date),
+        (item.tenure_months, payload.tenure_months),
+    ]
+    return any(left != right for left, right in pairs)
+
+
+def _ess_dmy(value: date | None) -> str:
+    return value.strftime("%d-%m-%Y") if value else ""
+
+
+def _ess_whatsapp_text(
+    item: EssRequestRow,
+    employee: EmployeeRow | None,
+    event: str,
+    *,
+    reason: str = "",
+    ticket: TicketRow | None = None,
+    changes: str = "",
+) -> str:
+    """Very short utility copy (Meta utility guidance: specific, non-promotional,
+    well under ~512 chars). One or two lines: who, what happened, refs."""
+    code = employee.code if employee else "?"
+    kind = item.request_type.title()
+    leave = ""
+    if item.leave_start_date and item.leave_end_date:
+        days = (item.leave_end_date - item.leave_start_date).days + 1
+        leave = (
+            f" Leave {_ess_dmy(item.leave_start_date)}→{_ess_dmy(item.leave_end_date)}"
+            f" ({days}d)."
+        )
+    route = ""
+    if item.request_type != "loan" and item.origin_code and item.destination_code:
+        route = f" {item.origin_code}→{item.destination_code}."
+    ticket_code = ticket.ticket_code if ticket is not None and ticket.ticket_code else ""
+    why = f" Reason: {reason}." if reason else ""
+    delta = f" Changed: {changes}." if changes else ""
+    text = {
+        "submitted": f"ESS {kind} from {code} awaiting approval.{leave}{route}",
+        "approved": f"ESS {kind} approved for {code}.{leave} HR will book the ticket.",
+        "updated": f"ESS {kind} from {code} changed, awaiting approval.{delta}{leave}{route}",
+        "withdrawn": f"ESS {kind} from {code} withdrawn.{why}",
+        "employee_updated": f"Your ESS {kind} was changed by HR.{delta}",
+        "cancelled": f"Your ESS {kind} was cancelled by HR.{why}",
+        "rejected": f"ESS {kind} for {code} not approved.{why}",
+        "allocated": f"Ticket {ticket_code} issued for {code}." if ticket_code else "",
+        "paid": f"Ticket {ticket_code} paid. ESS closed." if ticket_code else "",
+    }.get(event, "")
+    if not text:
+        text = f"ESS {kind} {event} for {code}."
+    return " ".join(text.split())
+
+
+def _notify_ess_whatsapp(
+    session: Session,
+    item: EssRequestRow,
+    event: str,
+    *,
+    reason: str = "",
+    ticket: TicketRow | None = None,
+    changes: str = "",
+) -> dict[str, Any]:
+    """WhatsApp is the notification layer; the ESS row stays the system of record."""
+    employee = session.get(EmployeeRow, item.employee_id)
+    audience = "approver" if event in {"submitted", "updated", "withdrawn"} else "employee"
+    if employee is None:
+        return {"sent": False, "skipped": "no_employee", "audience": audience}
+    numbers = (
+        _ess_approver_numbers(session, employee)
+        if audience == "approver"
+        else _parse_whatsapp_recipients(employee.whatsapp_mobile or "")
+    )
+    if not numbers:
+        return {"sent": False, "skipped": "no_number", "audience": audience}
+    try:
+        result = _fanout_whatsapp_pdf(
+            recipients=numbers,
+            text=_ess_whatsapp_text(
+                item, employee, event, reason=reason, ticket=ticket, changes=changes
+            ),
+            caption="",
+            pdf_bytes=None,
+            filename="",
+            external_id=str(item.id),
+            purpose=f"ess_{event}",
+            event_detail={"ess_request_id": str(item.id), "event": event},
+        )
+    except Exception as exc:  # noqa: BLE001 - never fail the workflow on a notice
+        LOGGER.warning("ess_whatsapp_failed", extra={"event": event, "error": str(exc)[:200]})
+        result = {"sent": False, "error": str(exc)[:200]}
+    return {**result, "audience": audience}
+
+
+def _assert_no_ess_overlap(
+    session: Session,
+    employee_id: UUID | str,
+    start: date | None,
+    end: date | None,
+    *,
+    exclude_id: str | None = None,
+) -> None:
+    """One live (not rejected) leave window per employee per day."""
+    if start is None or end is None:
+        return
+    query = select(EssRequestRow).where(
+        EssRequestRow.employee_id == employee_id,
+        EssRequestRow.deleted_at.is_(None),
+        EssRequestRow.status != "rejected",
+        EssRequestRow.leave_start_date <= end,
+        EssRequestRow.leave_end_date >= start,
+    )
+    if exclude_id is not None:
+        query = query.where(EssRequestRow.id != exclude_id)
+    clash = session.scalar(query)
+    if clash is not None:
+        raise DomainError(
+            "ess_leave_overlap",
+            "This employee already has a leave request from "
+            f"{_ess_dmy(clash.leave_start_date)} to {_ess_dmy(clash.leave_end_date)} "
+            f"({clash.status}). Change the dates or reject the other request first.",
+        )
+
+
+def _ess_claim_version(session: Session, item: EssRequestRow, expected: int) -> None:
+    """Row compare-and-swap: of two concurrent writers the first wins, the second gets stale_version."""
+    table = EssRequestRow.__table__
+    result = session.execute(
+        update(table)
+        .where(table.c.id == item.id, table.c.version == expected)
+        .values(version=expected + 1)
+    )
+    if result.rowcount != 1:
+        raise DomainError(
+            "stale_version", "The request was modified by another user. Reload and try again."
+        )
+    set_committed_value(item, "version", expected + 1)
+
+
+def _ess_append_note(item: EssRequestRow, line: str) -> None:
+    item.notes = "\n".join(part for part in [item.notes or "", line] if part)[-4000:]
+
+
+_ESS_HISTORY_LINE = re.compile(
+    r"^(?:Approved|Rejected|Paid|Deleted|Edited|Edited after approval|Notes edited) "
+    r"by .+? on \d{2}-\d{2}-\d{4}\b"
+)
+
+
+def _ess_one_line(value: str) -> str:
+    return " ".join((value or "").split())
+
+
+def _ess_split_notes(notes: str | None) -> tuple[str, list[str]]:
+    """Typed notes vs the system history lines (who approved, edited or deleted, and why)."""
+    typed: list[str] = []
+    history: list[str] = []
+    for line in (notes or "").splitlines():
+        (history if _ESS_HISTORY_LINE.match(line) else typed).append(line)
+    return "\n".join(typed).strip(), history
+
+
+def _ess_typed_notes(notes: str | None) -> str:
+    """Typed notes can neither remove nor forge history lines."""
+    return _ess_split_notes(notes)[0]
+
+
+def _ess_change_summary(item: EssRequestRow, new: dict[str, Any]) -> str:
+    def leave(start: date | None, end: date | None) -> str:
+        return f"{_ess_dmy(start)} to {_ess_dmy(end)}" if start and end else "none"
+
+    def trip(value: str | None) -> str:
+        return "one-way" if value == "ONE_WAY" else "return"
+
+    pairs = [
+        ("type", item.request_type, new["request_type"]),
+        (
+            "leave",
+            leave(item.leave_start_date, item.leave_end_date),
+            leave(new["leave_start_date"], new["leave_end_date"]),
+        ),
+        ("trip", trip(item.trip_type), trip(new["trip_type"])),
+        ("departure", _ess_dmy(item.travel_date), _ess_dmy(new["travel_date"])),
+        ("return", _ess_dmy(item.return_date) or "none", _ess_dmy(new["return_date"]) or "none"),
+        (
+            "route",
+            f"{item.origin_code}-{item.destination_code}",
+            f"{new['origin_code']}-{new['destination_code']}",
+        ),
+    ]
+    return "; ".join(f"{label} was {old}, now {now}" for label, old, now in pairs if old != now)
+
+
+def _sync_ess_for_ticket(
+    session: Session, ticket_id: str, *, paid: bool = False, released: bool = False
+) -> None:
+    """Keep the ESS request that produced a ticket in step with the ticket."""
+    for request in list(
+        session.scalars(
+            select(EssRequestRow).where(
+                EssRequestRow.ticket_id == ticket_id, EssRequestRow.deleted_at.is_(None)
+            )
+        )
+    ):
+        if released and request.status == "allocated":
+            _ess_claim_version(session, request, request.version)
+            request.status = "approved"
+            request.ticket_id = None
+        elif paid and request.status == "allocated":
+            _ess_claim_version(session, request, request.version)
+            request.status = "paid"
+            _notify_ess_whatsapp(session, request, "paid", ticket=session.get(TicketRow, ticket_id))
 
 
 def _ensure_commission_voucher_columns(bind: Any) -> None:
@@ -3055,27 +5208,139 @@ def _require_active_employee(session: Session, employee_id: UUID) -> EmployeeRow
 
 
 ALLOWED_ATTACHMENT_TYPES = {"application/pdf", "image/jpeg", "image/png"}
+# The declared type must match the file's own signature so a renamed HTML/script file
+# can never be stored (and later previewed) as a PDF or image.
+ATTACHMENT_SIGNATURES = {
+    "application/pdf": (b"%PDF-",),
+    "image/jpeg": (b"\xff\xd8\xff",),
+    "image/png": (b"\x89PNG\r\n\x1a\n",),
+}
+# Client upload whitelist — system A4 slips (entity_type=ticket) are created only by the issuer.
+UPLOADABLE_ATTACHMENT_TYPES = {"ticket_receipt", "leave_settlement"}
+# Generated A4 allocation slips are system records; only uploaded Ticket/Leave docs may be removed.
+REMOVABLE_ATTACHMENT_TYPES = {"ticket_receipt", "leave_settlement"}
+# Merge order after the freshly rendered slip; the stored A4 snapshot ("ticket") would duplicate it.
+MERGED_DOCUMENT_LABELS = {
+    "ticket_receipt": "Ticket document",
+    "leave_settlement": "Leave settlement",
+}
+
+
+def _latest_mergeable_attachments(
+    session: Session, ticket_id: str
+) -> list[AttachmentRow]:
+    """Latest non-deleted ticket_receipt + leave_settlement (one each), merge order."""
+    rows = list(
+        session.scalars(
+            select(AttachmentRow)
+            .where(
+                AttachmentRow.entity_id == str(ticket_id),
+                AttachmentRow.deleted_at.is_(None),
+                AttachmentRow.entity_type.in_(tuple(MERGED_DOCUMENT_LABELS)),
+            )
+            .order_by(AttachmentRow.created_at.desc(), AttachmentRow.id.desc())
+        )
+    )
+    picked: dict[str, AttachmentRow] = {}
+    for row in rows:
+        if row.entity_type not in picked:
+            picked[row.entity_type] = row
+    return [picked[kind] for kind in MERGED_DOCUMENT_LABELS if kind in picked]
+
+
+def _allocation_merge_parts(
+    session: Session,
+    attachment_root: Path,
+    ticket_id: str,
+    *,
+    slip: bytes,
+    code: str,
+    include_slip: bool = True,
+    include_ticket_doc: bool = True,
+    include_leave_doc: bool = True,
+) -> tuple[list[MergePart], list[str]]:
+    """Slip + latest uploads with resolvable bytes; returns (parts, missing_names)."""
+    parts: list[MergePart] = []
+    if include_slip and slip:
+        parts.append(
+            MergePart(
+                "Allocation slip",
+                f"airfare-allocation-{code}.pdf",
+                "application/pdf",
+                slip,
+            )
+        )
+    missing: list[str] = []
+    allow = {
+        "ticket_receipt": include_ticket_doc,
+        "leave_settlement": include_leave_doc,
+    }
+    for row in _latest_mergeable_attachments(session, str(ticket_id)):
+        if not allow.get(row.entity_type, False):
+            continue
+        label = MERGED_DOCUMENT_LABELS[row.entity_type]
+        name = row.original_name or f"{row.entity_type}.bin"
+        payload = _attachment_payload_bytes(row, attachment_root)
+        if not payload:
+            missing.append(name)
+            parts.append(MergePart(label, name, "application/pdf", b""))
+            continue
+        ctype = sniff_content_type(payload, row.content_type)
+        parts.append(MergePart(label, name, ctype, payload))
+    return parts, missing
 
 
 def _commit_employee_import(session: Session, payload: EmployeeImportCommit) -> dict[str, Any]:
-    """Persist selected employee import rows after validation (insert or upsert)."""
+    """Persist selected employee import rows after validation (insert or upsert).
+
+    Same Excel also upserts Lookups (departments, designations, nationalities,
+    pay groups, sub sections, repair centers) before writing employees, then
+    canonicalizes those columns to lookup codes. Company names from Focus Soft
+    are resolved or auto-created as company masters.
+    """
     selected = [row for row in payload.rows if row.selected]
     if not selected:
         raise DomainError("no_rows_selected", "Select at least one valid row to import.")
-    preview = _preview_employee_import(
-        session,
-        [row.model_dump() | {"_row": row.row} for row in selected],
-    )
+    companies_created = 0
+    resolved_records: list[dict[str, Any]] = []
+    for row in selected:
+        raw = row.model_dump() | {"_row": row.row}
+        before = _find_company_by_ref(session, str(raw.get("company_id") or ""))
+        company_id, err = _ensure_company_from_import_ref(
+            session, str(raw.get("company_id") or ""), create=True
+        )
+        if err or not company_id:
+            raise DomainError(
+                "invalid_import_rows",
+                err or f"Could not resolve company for employee {raw.get('code')}.",
+            )
+        if before is None and not is_company_id(str(row.company_id)):
+            companies_created += 1
+        raw["company_id"] = company_id
+        resolved_records.append(raw)
+
+    preview = _preview_employee_import(session, resolved_records)
     if any(row["severity"] != "READY" for row in preview):
         raise DomainError("invalid_import_rows", "One or more selected rows failed validation.")
+    lookup_plan = _plan_lookups_from_employee_records(session, resolved_records)
+    lookup_counts = _apply_lookup_proposals(
+        session, [item for item in lookup_plan if item.get("action") in {"INSERT", "UPDATE"}]
+    )
     action_by_row = {int(item["row"]): item.get("action") for item in preview}
     now = datetime.now(UTC)
     imported = 0
     updated = 0
-    for row in selected:
-        fields = row.model_dump(exclude={"row", "selected"})
+    for raw in resolved_records:
+        fields = _canonicalize_employee_lookup_fields(
+            session,
+            {
+                key: value
+                for key, value in raw.items()
+                if key not in {"row", "selected", "_row"}
+            },
+        )
         fields["company_id"] = str(fields["company_id"])
-        action = action_by_row.get(row.row) or "INSERT"
+        action = action_by_row.get(int(raw["_row"])) or "INSERT"
         existing = session.scalar(
             select(EmployeeRow)
             .where(
@@ -3087,9 +5352,25 @@ def _commit_employee_import(session: Session, payload: EmployeeImportCommit) -> 
                 EmployeeRow.updated_at.desc(),
             )
         )
+        # Cross-company unique code: update the sole existing employee when Excel company was remapped.
+        if existing is None:
+            code_matches = list(
+                session.scalars(
+                    select(EmployeeRow).where(
+                        func.lower(EmployeeRow.code) == fields["code"].casefold(),
+                        EmployeeRow.deleted_at.is_(None),
+                    )
+                )
+            )
+            if len(code_matches) == 1:
+                existing = code_matches[0]
+                action = "UPDATE"
         if action == "UPDATE" or existing is not None:
             if existing is None:
-                raise DomainError("invalid_import_rows", f"Employee {fields['code']} marked UPDATE but not found.")
+                raise DomainError(
+                    "invalid_import_rows",
+                    f"Employee {fields['code']} marked UPDATE but not found.",
+                )
             for key, value in fields.items():
                 setattr(existing, key, value)
             existing.active = True
@@ -3110,7 +5391,14 @@ def _commit_employee_import(session: Session, payload: EmployeeImportCommit) -> 
                 )
             )
             imported += 1
-    return {"imported": imported, "updated": updated, "committed": True}
+    return {
+        "imported": imported,
+        "updated": updated,
+        "committed": True,
+        "companies_created": companies_created,
+        **lookup_counts,
+        "lookups": [item for item in lookup_plan if item.get("action") != "UNCHANGED"],
+    }
 
 
 def _commit_opening_balance_import(
@@ -3184,6 +5472,38 @@ def _commit_opening_balance_import(
             existing.version += 1
             updated += 1
     return {"imported": imported, "updated": updated, "committed": True}
+
+
+def _ensure_nationality_lookups(session: Session) -> int:
+    """Upsert missing ISO nationality / country alias rows without touching others."""
+    now = datetime.now(UTC)
+    created = 0
+    for lookup_type, code, name in all_nationality_seed_rows():
+        existing = session.scalar(
+            select(LookupRow).where(
+                LookupRow.lookup_type == lookup_type,
+                func.upper(LookupRow.code) == code.upper(),
+                LookupRow.deleted_at.is_(None),
+            )
+        )
+        if existing is not None:
+            continue
+        session.add(
+            LookupRow(
+                lookup_type=lookup_type,
+                code=code,
+                name=name,
+                active=True,
+                version=1,
+                created_at=now,
+                updated_at=now,
+                deleted_at=None,
+            )
+        )
+        created += 1
+    if created:
+        session.flush()
+    return created
 
 
 def _seed_default_preferences(session: Session) -> int:
@@ -3285,18 +5605,38 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         AiRepairLogRow.__table__.create(bind=engine, checkfirst=True)
         CommissionVoucherRow.__table__.create(bind=engine, checkfirst=True)
         CommissionLineRow.__table__.create(bind=engine, checkfirst=True)
+        LeaveReturnRow.__table__.create(bind=engine, checkfirst=True)
+        for ops_row in (
+            WaOutboxRow,
+            WaEventLogRow,
+            WaNonceRow,
+            WaUsedTokenRow,
+            TtFailureKbRow,
+            AiHelpChunkRow,
+            RoleDefinitionRow,
+        ):
+            ops_row.__table__.create(bind=engine, checkfirst=True)
     _ensure_employee_hcm_columns(engine)
     _ensure_document_hr_columns(engine)
     _ensure_hr_lifecycle_tables(engine)
     _ensure_company_profile_columns(engine)
     _ensure_tt_alert_settings_columns(engine)
+    _ensure_tt_workplace_tables(engine)
+    _ensure_tt_shift_columns(engine)
+    _ensure_hrms_tables(engine)
+    _ensure_payroll_tables(engine)
     _ensure_ticket_leave_columns(engine)
+    _ensure_leave_return_outcome_column(engine)
+    _ensure_loan_repayment_columns(engine)
+    _ensure_ess_request_columns(engine)
     _ensure_commission_voucher_columns(engine)
+    _ensure_user_iam_columns(engine)
+    _ensure_role_acl_columns(engine)
     attachment_root = Path(config.attachment_root).resolve()
     attachment_root.mkdir(parents=True, exist_ok=True)
     branding_root = attachment_root / "branding"
     branding_root.mkdir(parents=True, exist_ok=True)
-    preference_cache: dict[tuple[str, ...], tuple[float, dict[str, Any]]] = {}
+    preference_cache = EpochPreferenceCache()
 
     if inspect(engine).has_table("users"):
         with sessions.begin() as session:
@@ -3372,11 +5712,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 updated_at=now,
                             )
                         )
+                else:
+                    _ensure_nationality_lookups(session)
                 _seed_default_preferences(session)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         LOGGER.info("api_started", extra={"environment": config.environment, "port": config.port})
+        if config.environment != "test":
+            routes = route_catalog(app)
+            configure_system_sources(lambda session: build_system_sources(session, routes=routes))
+            sync_help_library_background(
+                sessions, doc_paths=config.ai_help_doc_paths, exclude=config.ai_help_exclude
+            )
+            if config.ai_semantic_enabled and config.ai_ollama_enabled:
+                from airfare_management.ai_agent.help_ai_runtime import start_help_ai
+
+                start_help_ai(
+                    sessions,
+                    base_url=config.ai_ollama_base_url,
+                    chat_model=config.ai_ollama_model,
+                    embed_model=config.ai_embed_model,
+                    cache_dir=Path(config.attachment_root) / "ai-index",
+                )
         if config.environment != "test" and config.tt_auto_sync_enabled:
             try:
                 from airfare_management.application.tt_scheduler import start_tt_scheduler
@@ -3389,17 +5747,51 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 LOGGER.info("tt_scheduler_boot", extra=status)
             except Exception:  # noqa: BLE001
                 LOGGER.exception("tt_scheduler_boot_failed")
-        try:
-            yield
-        finally:
+        # Always resume company Auto sync / Auto WhatsApp that were left Running
+        # (never stop on API restart — loop until user clicks Stop).
+        if config.environment != "test":
             try:
-                from airfare_management.application.tt_scheduler import stop_tt_scheduler
+                from airfare_management.application.tt_auto_jobs import resume_enabled_auto_jobs_on_boot
 
-                stop_tt_scheduler()
+                resume = resume_enabled_auto_jobs_on_boot()
+                LOGGER.info("tt_auto_jobs_boot", extra=resume)
             except Exception:  # noqa: BLE001
-                LOGGER.exception("tt_scheduler_stop_failed")
-            LOGGER.info("api_shutdown", extra={"port": config.port})
-            engine.dispose()
+                LOGGER.exception("tt_auto_jobs_boot_failed")
+        if (
+            config.environment != "test"
+            and config.evolution_enabled
+            and config.evolution_keepalive_enabled
+        ):
+            try:
+                from airfare_management.application.wa_keepalive import start_wa_keepalive
+
+                wa_ka = start_wa_keepalive(
+                    enabled=True,
+                    interval_seconds=config.evolution_keepalive_seconds,
+                )
+                LOGGER.info("wa_keepalive_boot", extra=wa_ka)
+            except Exception:  # noqa: BLE001
+                LOGGER.exception("wa_keepalive_boot_failed")
+        from airfare_management.mcp.mount import mcp_session_lifespan
+
+        async with mcp_session_lifespan():
+            try:
+                yield
+            finally:
+                try:
+                    from airfare_management.application.tt_scheduler import stop_tt_scheduler
+
+                    stop_tt_scheduler()
+                except Exception:  # noqa: BLE001
+                    LOGGER.exception("tt_scheduler_stop_failed")
+                try:
+                    from airfare_management.application.wa_keepalive import stop_wa_keepalive
+
+                    stop_wa_keepalive()
+                except Exception:  # noqa: BLE001
+                    LOGGER.exception("wa_keepalive_stop_failed")
+                LOGGER.info("api_shutdown", extra={"port": config.port})
+                engine.dispose()
 
     app = FastAPI(
         title="HCM Airfare Management API",
@@ -3409,6 +5801,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         redoc_url=None,
     )
     app.state.session_factory = sessions
+    error_journal = ErrorJournal(
+        None if config.environment == "test" else Path(config.error_journal_path)
+    )
+    app.state.error_journal = error_journal
     app.add_middleware(PrometheusMiddleware)
     if config.cors_origins:
         app.add_middleware(
@@ -3426,27 +5822,85 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request_correlation_id = correlation_id(request.headers.get("X-Correlation-ID"))
         context_token = correlation_context.set(request_correlation_id)
         ip_token = ip_context.set(request.client.host if request.client else None)
+        # Set on this task, not inside the route. A sync route runs on a worker
+        # thread, and a ContextVar set there is gone by the time the session commits.
+        actor_token = actor_context.set(None)
+        session_token = session_context.set(None)
+        authorization = request.headers.get("authorization") or ""
+        if authorization.lower().startswith("bearer "):
+            try:
+                claims = decode_access_token(authorization[7:].strip(), config)
+            except DomainError:
+                claims = None
+            if claims is not None and claims.get("sub"):
+                actor_context.set(str(claims["sub"]))
+            if claims is not None and claims.get("session_id"):
+                session_context.set(str(claims["session_id"]))
         started = time.perf_counter()
+        status = 500
         try:
-            response = await call_next(request)
+            try:
+                response = await call_next(request)
+            except Exception as exc:
+                LOGGER.exception("request_failed", extra={"path": request.url.path})
+                request.state.error_info = ("server_error", f"{type(exc).__name__}: {exc}", [])
+                response = _problem(
+                    500,
+                    "server_error",
+                    "Unexpected server error. Quote the correlation id to support.",
+                )
+            status = response.status_code
             response.headers["X-Correlation-ID"] = request_correlation_id
             response.headers["X-Content-Type-Options"] = "nosniff"
             response.headers["X-Frame-Options"] = "DENY"
             return response
         finally:
+            elapsed = round((time.perf_counter() - started) * 1000, 2)
             LOGGER.info(
                 "request_completed",
                 extra={
                     "method": request.method,
                     "path": request.url.path,
-                    "status_ms": round((time.perf_counter() - started) * 1000, 2),
+                    "status": status,
+                    "status_ms": elapsed,
                 },
             )
+            if status >= 400:
+                code, message, fields = getattr(request.state, "error_info", (None, None, None))
+                route = request.scope.get("route")
+                error_journal.record(
+                    method=request.method,
+                    path=request.url.path,
+                    route=getattr(route, "path", None),
+                    status=status,
+                    duration_ms=elapsed,
+                    correlation_id=request_correlation_id,
+                    code=code,
+                    message=message,
+                    fields=fields,
+                )
             correlation_context.reset(context_token)
             ip_context.reset(ip_token)
+            session_context.reset(session_token)
+            actor_context.reset(actor_token)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, error: RequestValidationError) -> JSONResponse:
+        problems = error.errors()
+        fields = [
+            ".".join(str(part) for part in item.get("loc", ()) if part != "body")
+            for item in problems
+        ]
+        message = "; ".join(
+            f"{field or 'body'}: {item.get('msg', '')}"
+            for field, item in zip(fields, problems, strict=False)
+        )
+        request.state.error_info = ("validation_error", message, fields)
+        return await request_validation_exception_handler(request, error)
 
     @app.exception_handler(DomainError)
-    async def domain_error(_: Request, error: DomainError) -> JSONResponse:
+    async def domain_error(request: Request, error: DomainError) -> JSONResponse:
+        request.state.error_info = (error.code, str(error), [])
         status = {
             "invalid_token": 401,
             "token_reuse": 401,
@@ -3456,6 +5910,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "gone": 410,
             "stale_version": 409,
             "password_reuse": 409,
+            "duplicate_employee_code": 409,
+            "employee_code_retired": 409,
+            "duplicate_opening_loan": 409,
             "pdf_missing": 503,
             "storage_unavailable": 503,
             "upstream_unavailable": 503,
@@ -3468,9 +5925,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             error_class=getattr(error, "error_class", None),
         )
 
+    @app.exception_handler(WorkbookError)
+    async def workbook_error(request: Request, error: WorkbookError) -> JSONResponse:
+        request.state.error_info = ("invalid_workbook", str(error), [])
+        return _problem(422, "invalid_workbook", str(error), error_class="business_rule")
+
     @app.exception_handler(IntegrityError)
-    async def integrity_error(_: Request, error: IntegrityError) -> JSONResponse:
+    async def integrity_error(request: Request, error: IntegrityError) -> JSONResponse:
         LOGGER.warning("database_constraint", exc_info=error)
+        request.state.error_info = (
+            "duplicate_or_invalid_reference",
+            str(error.orig)[:300] if error.orig else "constraint violation",
+            [],
+        )
         return _problem(
             409,
             "duplicate_or_invalid_reference",
@@ -3479,6 +5946,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     database = build_database(sessions)
+    wa_events.configure_store(sessions)
+    configure_kb_store(sessions)
     authenticated = build_authenticated(config)
     authorized = build_authorized(authenticated)
     app.include_router(create_reports_router(database, authorized))
@@ -3493,10 +5962,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from airfare_management.api.routers.whatsapp import create_whatsapp_router
 
     app.include_router(create_whatsapp_router(database, authorized))
+    from airfare_management.api.routers.admin import create_admin_router
     from airfare_management.api.routers.ai import create_ai_router
     from airfare_management.api.routers.employees import create_employees_router
     from airfare_management.api.routers.tickets import create_tickets_router
-    from airfare_management.api.routers.admin import create_admin_router
 
     app.include_router(
         create_ai_router(database, authenticated, authorized, _require_active_employee)
@@ -3522,6 +5991,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise DomainError("forbidden", "No employee profile is linked to this account.")
         return user.employee_id
 
+    ess_staff_roles = {"admin", "hr", "manager", "SYSTEM_ADMIN", "HR_MANAGER"}
+
+    def ess_change_scope(session: Session, claims: Claims) -> UUID | None:
+        """None for HR staff; otherwise the caller's own employee (finance/auditor only view)."""
+        if claims.roles.intersection(ess_staff_roles):
+            return None
+        user = session.get(UserRow, str(claims.subject))
+        if user is None or user.employee_id is None:
+            raise DomainError("forbidden", "Your role can view ESS requests but not change them.")
+        return user.employee_id
+
 
     app.include_router(
         create_employees_router(database, authenticated, authorized, scoped_employee_id)
@@ -3535,8 +6015,88 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         create_admin_router(database, authorized, config, preference_cache)
     )
     from airfare_management.api.routers.time_tracking import create_time_tracking_router
+    from airfare_management.api.routers.hrms import create_hrms_router
+    from airfare_management.api.routers.payroll import create_payroll_router
+    import airfare_management.infrastructure.hrms_schema  # noqa: F401 — register ORM tables
+    import airfare_management.infrastructure.payroll_schema  # noqa: F401 — register ORM tables
 
-    app.include_router(create_time_tracking_router(database, authorized))
+    app.include_router(create_time_tracking_router(database, authorized, authenticated))
+    app.include_router(create_hrms_router(database, authorized))
+    app.include_router(create_payroll_router(database, authorized))
+    from airfare_management.api.routers.roles import create_roles_router
+
+    app.include_router(create_roles_router(database, authorized, lambda: app.routes))
+    from airfare_management.api.data_exchange import create_exchange_router
+    from airfare_management.api.dependencies import has_role
+
+    app.include_router(create_exchange_router(app, database, authenticated, has_role))
+
+    @app.get("/v1/mcp/info", include_in_schema=True)
+    def mcp_info() -> dict[str, Any]:
+        """How to connect Cursor on another machine to this ATLAS MCP endpoint."""
+        from airfare_management.mcp.mount import mcp_status
+
+        public = (config.mcp_public_base_url or config.api_base_url or "").rstrip("/")
+        enabled = bool(config.mcp_enabled and (config.mcp_api_key or "").strip())
+        return {
+            "enabled": enabled,
+            "mounted": mcp_status().get("mounted"),
+            "url": f"{public}/mcp" if enabled else None,
+            "transport": "streamable-http",
+            "auth": "Authorization: Bearer <AIRFARE_MCP_API_KEY>",
+            "tools": [
+                "atlas_health",
+                "atlas_tips",
+                "atlas_live_support",
+                "atlas_diagnose",
+                "atlas_whatsapp_status",
+                "atlas_saa_baseline",
+            ],
+            "cursor_mcp_json": {
+                "mcpServers": {
+                    "atlas-hcm": {
+                        "url": f"{public}/mcp",
+                        "headers": {
+                            "Authorization": "Bearer ${env:ATLAS_MCP_API_KEY}",
+                        },
+                    }
+                }
+            },
+            # AutoGen remote client (Streamable HTTP) — same transport as Cursor.
+            # Research: MCP + AutoGen tool wiring (stdio local / HTTP remote).
+            "autogen": {
+                "pip": 'pip install -U "autogen-agentchat" "autogen-ext[mcp,openai]"',
+                "env": {
+                    "ATLAS_MCP_URL": f"{public}/mcp" if enabled else None,
+                    "ATLAS_MCP_API_KEY": "<same as AIRFARE_MCP_API_KEY>",
+                },
+                "snippet": (
+                    "from autogen_ext.tools.mcp import StreamableHttpServerParams, mcp_server_tools\n"
+                    "params = StreamableHttpServerParams(\n"
+                    f'    url="{public}/mcp",\n'
+                    '    headers={"Authorization": "Bearer <AIRFARE_MCP_API_KEY>"},\n'
+                    ")\n"
+                    "tools = await mcp_server_tools(params)"
+                ),
+                "install_patch": "scripts/mcp-patch/ (Install-AtlasMcp.ps1 + examples/autogen_atlas_mcp_agent.py)",
+            },
+            "tips": [
+                "Set AIRFARE_MCP_API_KEY on the ATLAS server and the same value in ATLAS_MCP_API_KEY on the Cursor machine.",
+                "Set AIRFARE_MCP_PUBLIC_BASE_URL to the LAN/VPN URL other machines use (e.g. http://192.168.1.20:3389).",
+                "In Cursor: Settings → MCP → add remote server URL …/mcp with Bearer header.",
+                "Other machines: run scripts/mcp-patch/Install-AtlasMcp.ps1 -AtlasUrl <LAN> -ApiKey <key>.",
+                "AutoGen: pip install autogen-ext[mcp] then StreamableHttpServerParams → mcp_server_tools.",
+                "Ask Cursor: use atlas_tips or atlas_live_support for operator help; atlas_diagnose for live findings.",
+            ],
+        }
+
+    try:
+        from airfare_management.mcp.mount import attach_mcp_to_app
+
+        mcp_boot = attach_mcp_to_app(app, config)
+        LOGGER.info("mcp_attach", extra=mcp_boot)
+    except Exception:  # noqa: BLE001
+        LOGGER.exception("mcp_attach_failed")
 
     web_assets = web_root / "assets"
     if web_assets.is_dir():
@@ -3555,6 +6115,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
             return response
 
+    # Windows maps .mjs to text/plain; browsers refuse a module worker (pdf.js) served as that.
+    mimetypes.add_type("text/javascript", ".mjs")
     next_assets = web_root / "_next"
     if next_assets.is_dir():
         app.mount("/_next", ImmutableStaticFiles(directory=next_assets), name="web-next-assets")
@@ -3578,7 +6140,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/health")
     def health() -> dict[str, str]:
-        return {"status": "ok", "version": "1.0.0", "port": str(config.port)}
+        from airfare_management import APP_VERSION
+
+        return {"status": "ok", "version": APP_VERSION, "port": str(config.port)}
 
     @app.get("/metrics")
     def metrics(session: Annotated[Session, Depends(database)]) -> Response:
@@ -3589,6 +6153,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def ready(session: Annotated[Session, Depends(database)]) -> dict[str, str]:
         session.scalar(select(func.count()).select_from(CompanyRow))
         return {"status": "ready"}
+
+    @app.get("/v1/admin/errors")
+    def recent_errors(
+        _: Annotated[Claims, Depends(authorized("admin"))],
+        limit: Annotated[int, Query(ge=1, le=1000)] = 100,
+        min_status: Annotated[int, Query(ge=400, le=599)] = 400,
+        route: Annotated[str, Query(max_length=120)] = "",
+        hours: Annotated[int | None, Query(ge=1, le=24 * 90)] = None,
+    ) -> list[dict[str, Any]]:
+        """Newest failed requests (401s excluded); metadata only, no request bodies."""
+        since = datetime.now(UTC) - timedelta(hours=hours) if hours else None
+        return error_journal.recent(
+            limit=limit, min_status=min_status, route_contains=route, since=since
+        )
+
+    @app.get("/v1/admin/errors/summary")
+    def error_summary(
+        _: Annotated[Claims, Depends(authorized("admin"))],
+        hours: Annotated[int | None, Query(ge=1, le=24 * 90)] = 24,
+    ) -> dict[str, Any]:
+        """Failed requests grouped by route, status and error code."""
+        since = datetime.now(UTC) - timedelta(hours=hours) if hours else None
+        return error_journal.summary(since=since)
 
     @app.post("/v1/auth/login")
     def login(
@@ -3630,18 +6217,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             session_id=session_id,
         )
         session.add(refresh_row)
+        token_roles, deny, acl = effective_access(session, user.roles)
         token = issue_access_token(
             UUID(user.id),
-            set(user.roles),
+            token_roles,
             config,
             username=user.username,
             session_id=session_id,
+            deny=deny,
+            acl=acl,
         )
         return {
             "access_token": token,
             "refresh_token": refresh.value,
             "token_type": "bearer",
             "expires_in": config.access_token_minutes * 60,
+            "must_change_password": bool(getattr(user, "must_change_password", False)),
         }
 
     @app.post("/v1/auth/refresh")
@@ -3683,12 +6274,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 session_id=token.session_id,
             )
         )
+        token_roles, deny, acl = effective_access(session, user.roles)
         access = issue_access_token(
             UUID(user.id),
-            set(user.roles),
+            token_roles,
             config,
             username=user.username,
             session_id=token.session_id,
+            deny=deny,
+            acl=acl,
         )
         return {
             "access_token": access,
@@ -3729,6 +6323,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise DomainError("password_reuse", "The new password was used recently.")
         session.add(PasswordHistoryRow(user_id=user.id, password_hash=user.password_hash))
         user.password_hash = hash_password(payload.new_password)
+        user.must_change_password = False
         user.version += 1
         session.query(RefreshTokenRow).filter(
             RefreshTokenRow.user_id == user.id,
@@ -3746,61 +6341,178 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             .where(UserRow.deleted_at.is_(None))
             .order_by(UserRow.username.asc())
         )
-        return [
-            _row(item, "id", "username", "display_name", "roles", "active", "employee_id")
-            for item in rows
-        ]
+        return [_user_row(item) for item in rows]
 
     @app.post("/v1/users", status_code=201)
     def create_user(
         payload: UserCreate,
         session: Annotated[Session, Depends(database)],
-        _: Annotated[Claims, Depends(authorized("admin"))],
+        claims: Annotated[Claims, Depends(authorized("admin"))],
     ) -> dict[str, Any]:
+        validate_role_codes(session, payload.roles)
+        company_id = _validate_user_company_id(session, payload.company_id)
         item = UserRow(
-            username=payload.username,
+            username=payload.username.strip(),
             password_hash=hash_password(payload.password),
-            display_name=payload.display_name,
+            display_name=payload.display_name.strip(),
             roles=sorted(payload.roles),
             employee_id=payload.employee_id,
+            company_id=company_id,
+            must_change_password=bool(payload.must_change_password),
+            created_by=str(claims.subject),
+            updated_by=str(claims.subject),
         )
         session.add(item)
         session.flush()
-        return _row(item, "id", "username", "display_name", "roles", "active", "employee_id")
+        _iam_user_audit(
+            session,
+            actor_id=str(claims.subject),
+            action="create",
+            user_id=item.id,
+            changes={
+                "username": {"old": None, "new": item.username},
+                "roles": {"old": None, "new": item.roles},
+                "company_id": {"old": None, "new": item.company_id},
+                "active": {"old": None, "new": item.active},
+            },
+        )
+        session.flush()
+        return _user_row(item)
 
     @app.put("/v1/users/{user_id}")
     def update_user(
         user_id: str,
         payload: UserUpdate,
         session: Annotated[Session, Depends(database)],
-        _: Annotated[Claims, Depends(authorized("admin"))],
+        claims: Annotated[Claims, Depends(authorized("admin"))],
     ) -> dict[str, Any]:
         item = session.get(UserRow, user_id)
         if item is None or item.deleted_at is not None:
             raise DomainError("not_found", "User not found.")
         data = payload.model_dump(exclude_unset=True)
+        before = {
+            "display_name": item.display_name,
+            "roles": list(item.roles or []),
+            "company_id": item.company_id,
+            "active": item.active,
+            "employee_id": str(item.employee_id) if item.employee_id else None,
+            "must_change_password": bool(getattr(item, "must_change_password", False)),
+        }
         if "roles" in data and data["roles"] is not None:
+            validate_role_codes(session, data["roles"])
             data["roles"] = sorted(data["roles"])
+            assert_not_last_admin(session, target_user_id=user_id, new_roles=data["roles"])
+        if "active" in data and data["active"] is False:
+            assert_not_last_admin(session, target_user_id=user_id, deactivating=True)
+        if "company_id" in data:
+            data["company_id"] = _validate_user_company_id(session, data["company_id"])
         if "password" in data:
             password = data.pop("password")
             if password:
                 item.password_hash = hash_password(password)
+                data["must_change_password"] = data.get(
+                    "must_change_password", True
+                )
         for key, value in data.items():
             setattr(item, key, value)
+        item.updated_by = str(claims.subject)
+        after = {
+            "display_name": item.display_name,
+            "roles": list(item.roles or []),
+            "company_id": item.company_id,
+            "active": item.active,
+            "employee_id": str(item.employee_id) if item.employee_id else None,
+            "must_change_password": bool(getattr(item, "must_change_password", False)),
+        }
+        changes = {
+            key: {"old": before[key], "new": after[key]}
+            for key in before
+            if before[key] != after[key]
+        }
+        if "password" in payload.model_dump(exclude_unset=True) and payload.password:
+            changes["password"] = {"old": "(set)", "new": "(rotated)"}
+        if changes:
+            _iam_user_audit(
+                session,
+                actor_id=str(claims.subject),
+                action="update",
+                user_id=item.id,
+                changes=changes,
+            )
         session.flush()
-        return _row(item, "id", "username", "display_name", "roles", "active", "employee_id")
+        return _user_row(item)
+
+    @app.post("/v1/users/{user_id}/unlock", status_code=200)
+    def unlock_user(
+        user_id: str,
+        session: Annotated[Session, Depends(database)],
+        claims: Annotated[Claims, Depends(authorized("admin"))],
+    ) -> dict[str, Any]:
+        item = session.get(UserRow, user_id)
+        if item is None or item.deleted_at is not None:
+            raise DomainError("not_found", "User not found.")
+        before_lock = item.locked_until
+        before_fails = item.failed_login_count
+        item.locked_until = None
+        item.failed_login_count = 0
+        item.updated_by = str(claims.subject)
+        _iam_user_audit(
+            session,
+            actor_id=str(claims.subject),
+            action="unlock",
+            user_id=item.id,
+            changes={
+                "locked_until": {
+                    "old": before_lock.isoformat() if before_lock else None,
+                    "new": None,
+                },
+                "failed_login_count": {"old": before_fails, "new": 0},
+            },
+        )
+        session.flush()
+        return _user_row(item)
+
+    @app.post("/v1/users/{user_id}/revoke-sessions", status_code=200)
+    def revoke_user_sessions(
+        user_id: str,
+        session: Annotated[Session, Depends(database)],
+        claims: Annotated[Claims, Depends(authorized("admin"))],
+    ) -> dict[str, Any]:
+        item = session.get(UserRow, user_id)
+        if item is None or item.deleted_at is not None:
+            raise DomainError("not_found", "User not found.")
+        now = datetime.now(UTC)
+        result = session.execute(
+            update(RefreshTokenRow)
+            .where(
+                RefreshTokenRow.user_id == item.id,
+                RefreshTokenRow.revoked_at.is_(None),
+            )
+            .values(revoked_at=now)
+        )
+        _iam_user_audit(
+            session,
+            actor_id=str(claims.subject),
+            action="revoke_sessions",
+            user_id=item.id,
+            changes={"sessions_revoked": {"old": None, "new": int(result.rowcount or 0)}},
+        )
+        session.flush()
+        return {"id": item.id, "sessions_revoked": int(result.rowcount or 0)}
 
     @app.delete("/v1/users/{user_id}", status_code=204)
     def delete_user(
         user_id: str,
         session: Annotated[Session, Depends(database)],
-        _: Annotated[Claims, Depends(authorized("admin"))],
+        claims: Annotated[Claims, Depends(authorized("admin"))],
     ) -> Response:
         item = session.get(UserRow, user_id)
         if item is None or item.deleted_at is not None:
             raise DomainError("not_found", "User not found.")
+        assert_not_last_admin(session, target_user_id=user_id, deleting=True)
         item.deleted_at = datetime.now(UTC)
         item.active = False
+        item.updated_by = str(claims.subject)
         session.execute(
             update(RefreshTokenRow)
             .where(
@@ -3809,12 +6521,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
             .values(revoked_at=datetime.now(UTC))
         )
+        _iam_user_audit(
+            session,
+            actor_id=str(claims.subject),
+            action="delete",
+            user_id=item.id,
+            changes={
+                "username": {"old": item.username, "new": None},
+                "roles": {"old": list(item.roles or []), "new": None},
+                "active": {"old": True, "new": False},
+            },
+        )
         session.flush()
         return Response(status_code=204)
 
     @app.get("/v1/auth/me")
     def me(claims: Annotated[Claims, Depends(authenticated)]) -> dict[str, Any]:
-        return {"id": claims.subject, "username": claims.username, "roles": sorted(claims.roles)}
+        acl_hidden = hidden_screens_from_acl(claims.acl)
+        module_hidden = hidden_screens(claims.deny)
+        hidden = sorted(set(acl_hidden) | set(module_hidden))
+        return {
+            "id": claims.subject,
+            "username": claims.username,
+            "roles": sorted(claims.roles),
+            "deny": sorted(claims.deny),
+            "acl": claims.acl,
+            "hidden_screens": hidden,
+        }
 
     @app.get("/v1/dashboard")
     def dashboard(
@@ -3832,7 +6565,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 select(func.count())
                 .select_from(TicketRow)
                 .where(
-                    TicketRow.status.in_(["draft", "submitted"]),
+                    # Align with pending desk: not yet posted (draft / waiting / approved).
+                    TicketRow.status.in_(["draft", "submitted", "approved"]),
                     TicketRow.deleted_at.is_(None),
                 )
             )
@@ -3850,6 +6584,137 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
             or Decimal("0"),
         }
+
+    @app.get("/v1/leave/tracker")
+    def leave_tracker_view(
+        session: Annotated[Session, Depends(database)],
+        _: Annotated[Claims, Depends(authorized("admin", "hr", "manager", "finance"))],
+        past_days: Annotated[int, Query(ge=0, le=365)] = 60,
+        ahead_days: Annotated[int, Query(ge=0, le=365)] = 30,
+    ) -> dict[str, Any]:
+        from airfare_management.application.leave_tracker import leave_tracker
+
+        return leave_tracker(
+            session, date.today(), past_days=past_days, ahead_days=ahead_days
+        )
+
+    @app.get("/v1/pending-tickets/tracker")
+    def pending_ticket_tracker_view(
+        session: Annotated[Session, Depends(database)],
+        _: Annotated[Claims, Depends(authorized("admin", "hr", "manager", "finance"))],
+        ahead_days: Annotated[int, Query(ge=0, le=365)] = 365,
+        past_days: Annotated[int, Query(ge=0, le=365)] = 365,
+    ) -> dict[str, Any]:
+        """New Ticket (Pending) dashboard desk — waiting approval/payment + rejected.
+
+        Includes backdated travel (past_days) so old application dates still appear.
+        Path is under ``/pending-tickets`` (not ``/tickets/...``) so it never collides
+        with ``GET /v1/tickets/{ticket_id}`` UUID validation.
+        """
+        from airfare_management.application.pending_ticket_tracker import (
+            pending_ticket_tracker,
+        )
+
+        return pending_ticket_tracker(
+            session, date.today(), ahead_days=ahead_days, past_days=past_days
+        )
+
+    @app.put("/v1/leave/returns/{ticket_id}")
+    def leave_return_record(
+        ticket_id: str,
+        payload: LeaveReturnRequest,
+        session: Annotated[Session, Depends(database)],
+        claims: Annotated[Claims, Depends(authorized("admin", "hr", "manager"))],
+    ) -> dict[str, Any]:
+        from airfare_management.application.leave_tracker import record_leave_return
+
+        item = record_leave_return(
+            session,
+            ticket_id,
+            payload.actual_return_date,
+            today=date.today(),
+            note=payload.note,
+            actor=str(claims.subject),
+            outcome=payload.outcome,
+        )
+        return {
+            "ticket_id": item.ticket_id,
+            "actual_return_date": item.actual_return_date.isoformat(),
+            "note": item.note,
+            "outcome": getattr(item, "outcome", None) or payload.outcome,
+            "status": "cancelled" if payload.outcome == "cancelled" else "returned",
+        }
+
+    @app.delete("/v1/leave/returns/{ticket_id}", status_code=204)
+    def leave_return_undo(
+        ticket_id: str,
+        session: Annotated[Session, Depends(database)],
+        claims: Annotated[Claims, Depends(authorized("admin", "hr"))],
+    ) -> None:
+        from airfare_management.application.leave_tracker import undo_leave_return
+
+        undo_leave_return(session, ticket_id, actor=str(claims.subject))
+
+    @app.get("/v1/nav/badges")
+    def nav_badges(
+        session: Annotated[Session, Depends(database)],
+        claims: Annotated[Claims, Depends(authenticated)],
+    ) -> dict[str, Any]:
+        from airfare_management.application.nav_badges import compute_badges
+
+        user = session.get(UserRow, str(claims.subject))
+        return {
+            "badges": compute_badges(
+                session,
+                roles=set(claims.roles),
+                hidden=set(hidden_screens(claims.deny)),
+                own_employee_id=user.employee_id if user else None,
+            )
+        }
+
+    @app.get("/v1/dashboard/insights")
+    def dashboard_insights(
+        session: Annotated[Session, Depends(database)],
+        claims: Annotated[Claims, Depends(authenticated)],
+    ) -> dict[str, Any]:
+        from airfare_management.application.dashboard_insights import compute_insights
+
+        return compute_insights(
+            session, roles=set(claims.roles), hidden=set(hidden_screens(claims.deny))
+        )
+
+    @app.get("/v1/search")
+    def search_records(
+        session: Annotated[Session, Depends(database)],
+        claims: Annotated[Claims, Depends(authenticated)],
+        q: Annotated[str, Query(max_length=100)] = "",
+        limit: Annotated[int, Query(ge=1, le=20)] = 6,
+    ) -> dict[str, Any]:
+        from airfare_management.application.global_search import global_search
+
+        return global_search(
+            session,
+            q,
+            roles=set(claims.roles),
+            hidden=set(hidden_screens(claims.deny)),
+            limit=limit,
+        )
+
+    @app.get("/v1/work")
+    def work_items(
+        session: Annotated[Session, Depends(database)],
+        claims: Annotated[Claims, Depends(authenticated)],
+    ) -> dict[str, Any]:
+        """Reviews, expiring documents, overdue leave and loan instalments for this user."""
+        from airfare_management.application.work_inbox import work_inbox
+
+        user = session.get(UserRow, str(claims.subject))
+        return work_inbox(
+            session,
+            roles=set(claims.roles),
+            hidden=set(hidden_screens(claims.deny)),
+            own_employee_id=user.employee_id if user else None,
+        )
 
     @app.get("/v1/templates")
     def list_templates(
@@ -4143,6 +7008,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "pay_groups",
             "sub_sections",
             "departments",
+            "emp_departments",
             "repair_centers",
         ],
         session: Annotated[Session, Depends(database)],
@@ -4181,6 +7047,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "pay_groups",
             "sub_sections",
             "departments",
+            "emp_departments",
             "repair_centers",
         ],
         payload: LookupUpsert,
@@ -4231,7 +7098,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/v1/opening-balances/export.xlsx")
     def export_opening_balances(
         session: Annotated[Session, Depends(database)],
-        _: Annotated[Claims, Depends(authenticated)],
+        claims: Annotated[Claims, Depends(authenticated)],
         balance_year: Annotated[int | None, Query(ge=2000, le=2200)] = None,
     ) -> Response:
         query = (
@@ -4242,6 +7109,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 EmployeeRow.deleted_at.is_(None),
             )
         )
+        scope = scoped_employee_id(session, claims)
+        if scope is not None:
+            query = query.where(OpeningBalanceRow.employee_id == scope)
         if balance_year is not None:
             query = query.where(OpeningBalanceRow.balance_year == balance_year)
         columns = (
@@ -4329,6 +7199,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         _: Annotated[Claims, Depends(authorized("admin", "hr", "finance"))],
     ) -> dict[str, Any]:
         _require_active_employee(session, payload.employee_id)
+        _check_opening_days(session, payload.opening_days, payload.paid_days)
         # Purge soft-deleted legacy rows for the same natural key so recreate works
         # (soft-delete + unique conflict pattern — Odoo/SQLAlchemy discussions).
         for stale in session.scalars(
@@ -4379,6 +7250,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise DomainError("not_found", "Opening balance not found.")
         if item.version != if_match:
             raise DomainError("stale_version", "The balance was modified by another user.")
+        _check_opening_days(session, payload.opening_days, payload.paid_days)
         for key, value in payload.model_dump().items():
             setattr(item, key, value)
         item.version += 1
@@ -4505,35 +7377,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "payable": result.payable,
         }
 
-    def _effective_rate_row(
-        session: Session, scope_type: str, scope_id: str, as_of: date
-    ) -> EntitlementRateRow | None:
-        rows = session.scalars(
-            select(EntitlementRateRow)
-            .where(
-                EntitlementRateRow.deleted_at.is_(None),
-                EntitlementRateRow.scope_type == scope_type,
-                EntitlementRateRow.scope_id == scope_id,
-                EntitlementRateRow.effective_from <= as_of,
-            )
-            .order_by(EntitlementRateRow.effective_from.desc())
-        )
-        for row in rows:
-            if row.effective_to is None or row.effective_to >= as_of:
-                return row
-        return None
-
-    def _global_preference_decimal(session: Session, key: str) -> Decimal | None:
-        item = session.scalar(
-            select(PreferenceRow).where(
-                PreferenceRow.scope_type == "global",
-                PreferenceRow.scope_id == "",
-                PreferenceRow.preference_key == key,
-                PreferenceRow.deleted_at.is_(None),
-            )
-        )
-        return _as_decimal(None if item is None else item.value)
-
     def _allocation_query(
         session: Session,
         *,
@@ -4551,198 +7394,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         requested_ticket_amount: Decimal | None,
         excess_option: ExcessSettlementOption | None,
         tenure_months: int | None,
+        emi_amount: Decimal | None = None,
     ) -> PreviewAllocation:
-        joining = date_of_joining
-        last_ticket = last_ticket_date
-        opening_days = opening_balance_days if opening_balance_days is not None else Decimal("0")
-        opening_amount = (
-            opening_balance_amount if opening_balance_amount is not None else Decimal("0")
-        )
-        custom_rate = employee_custom_rate
-        group_rate = pay_group_rate
-        global_rate = global_company_preference_rate
-        global_days = global_company_preference_days
-        employee_cap = max_entitlement_cap_rate
-        group_cap: Decimal | None = None
-        company_rate: Decimal | None = None
-        company_cap: Decimal | None = None
-        global_cap: Decimal | None = None
-        current_year_spending = Decimal("0")
-        paid_days = Decimal("0")
-        ytd_spending = Decimal("0")
-        ytd_paid_days = Decimal("0")
-        spending_for_calc = Decimal("0")
-        policy_resolved = False
-        # Load cycle policy first so ticket/opening windows match continuous vs calendar.
-        settings = load_policy(session)
-        alloc_policy = to_allocation_policy(settings)
-        if employee_id is not None:
-            employee = session.scalar(
-                select(EmployeeRow).where(
-                    EmployeeRow.id == employee_id, EmployeeRow.deleted_at.is_(None)
-                )
-            )
-            if employee is None:
-                raise DomainError("not_found", "Employee not found.")
-            joining = joining or employee.join_date
-            if joining is None:
-                raise DomainError("join_date_required", "Date of joining is required.")
-            # Modern continuous (HCM industry): hire-date anniversary window.
-            # Calendar: classic ATLAS Jan 1–Dec 31 fiscal pot.
-            if alloc_policy.cycle_reset_basis == "joining_date":
-                cycle_start = _anniversary_window(joining, as_of_date)
-            else:
-                cycle_start = date(as_of_date.year, 1, 1)
-            cycle_end = as_of_date
-            if last_ticket is None:
-                last_ticket = session.scalar(
-                    select(func.max(TicketRow.travel_date)).where(
-                        TicketRow.employee_id == employee_id,
-                        TicketRow.deleted_at.is_(None),
-                        TicketRow.status.in_(("approved", "paid")),
-                        TicketRow.travel_date >= cycle_start,
-                        TicketRow.travel_date <= cycle_end,
-                        TicketRow.entitlement > 0,
-                    )
-                )
-            current_year_spending = session.scalar(
-                select(func.coalesce(func.sum(TicketRow.entitlement), 0)).where(
-                    TicketRow.employee_id == employee_id,
-                    TicketRow.deleted_at.is_(None),
-                    TicketRow.status.in_(("approved", "paid")),
-                    TicketRow.travel_date >= cycle_start,
-                    TicketRow.travel_date <= cycle_end,
-                    TicketRow.excess_handling != "employee_full",
-                )
-            ) or Decimal("0")
-            post_ticket_spending = Decimal("0")
-            if last_ticket is not None:
-                post_ticket_spending = session.scalar(
-                    select(func.coalesce(func.sum(TicketRow.entitlement), 0)).where(
-                        TicketRow.employee_id == employee_id,
-                        TicketRow.deleted_at.is_(None),
-                        TicketRow.status.in_(("approved", "paid")),
-                        TicketRow.travel_date > last_ticket,
-                        TicketRow.travel_date <= cycle_end,
-                        TicketRow.excess_handling != "employee_full",
-                    )
-                ) or Decimal("0")
-            # Opening for this cycle: prefer cycle-start year, else as-of calendar year.
-            balance = session.scalar(
-                select(OpeningBalanceRow).where(
-                    OpeningBalanceRow.employee_id == employee_id,
-                    OpeningBalanceRow.balance_year == cycle_start.year,
-                    OpeningBalanceRow.deleted_at.is_(None),
-                )
-            )
-            if balance is None and cycle_start.year != as_of_date.year:
-                balance = session.scalar(
-                    select(OpeningBalanceRow).where(
-                        OpeningBalanceRow.employee_id == employee_id,
-                        OpeningBalanceRow.balance_year == as_of_date.year,
-                        OpeningBalanceRow.deleted_at.is_(None),
-                    )
-                )
-            if balance is not None:
-                if opening_balance_days is None:
-                    opening_days = balance.opening_days
-                if opening_balance_amount is None:
-                    opening_amount = balance.opening_amount
-                paid_days = balance.paid_days
-            ytd_spending = Decimal(str(current_year_spending))
-            ytd_paid_days = paid_days
-            spending_for_calc = (
-                Decimal(str(post_ticket_spending))
-                if last_ticket is not None
-                else ytd_spending
-            )
-            employee_policy = _effective_rate_row(
-                session, "employee", str(employee_id), as_of_date
-            ) or _effective_rate_row(session, "employee", employee.code, as_of_date)
-            group_row = None
-            if employee.pay_group:
-                group_row = _effective_rate_row(
-                    session, "pay_group", employee.pay_group, as_of_date
-                )
-            company_row = None
-            if employee.company_id:
-                company_row = _effective_rate_row(
-                    session, "company", str(employee.company_id), as_of_date
-                )
-                company = session.get(CompanyRow, str(employee.company_id))
-                if company_row is None and company is not None:
-                    company_row = _effective_rate_row(
-                        session, "company", company.code, as_of_date
-                    )
-            global_row = _effective_rate_row(session, "global", "", as_of_date)
-            # ATLAS: AirfarePolicyRates.MaxPayoutAmount overwrites Employees.MaximumPayout.
-            # Employees.CurrentAirfareRate is a stored leftover, not the policy rate.
-            if custom_rate is None and employee_policy is not None:
-                custom_rate = employee_policy.amount
-            if group_rate is None and group_row is not None:
-                group_rate = group_row.amount
-            company_rate = company_row.amount if company_row is not None else None
-            if global_rate is None and global_row is not None:
-                global_rate = global_row.amount
-            if employee_policy is not None:
-                if employee_cap is None:
-                    employee_cap = employee_policy.cap_amount
-            elif group_row is not None:
-                group_cap = group_row.cap_amount
-            elif company_row is not None:
-                company_cap = company_row.cap_amount
-            elif global_row is not None:
-                global_cap = global_row.cap_amount
-            else:
-                if custom_rate is None:
-                    custom_rate = employee.custom_airfare_rate
-                if employee_cap is None:
-                    employee_cap = employee.max_entitlement_cap_rate
-            policy_resolved = (
-                employee_policy is not None
-                or group_row is not None
-                or company_row is not None
-                or global_row is not None
-            )
-        if global_rate is None:
-            global_rate = _global_preference_decimal(
-                session, "airfare_rate"
-            ) or _global_preference_decimal(session, "global_company_preference_rate")
-        if global_days is None:
-            global_days = (
-                _global_preference_decimal(session, "airfare_rate_days")
-                or _global_preference_decimal(session, "global_company_preference_days")
-                or AIRFARE_CYCLE_DAYS
-            )
-        if global_days in {Decimal("365"), Decimal("365.0")}:
-            global_days = AIRFARE_CYCLE_DAYS
-        if global_cap is None and not policy_resolved:
-            global_cap = _global_preference_decimal(session, "max_entitlement_cap_rate")
-        if joining is None:
-            raise DomainError("join_date_required", "Date of joining is required.")
-        return PreviewAllocation(
+        return build_allocation_query(
+            session,
+            employee_id=employee_id,
             as_of_date=as_of_date,
-            date_of_joining=joining,
-            last_ticket_date=last_ticket,
-            opening_balance_days=opening_days,
-            opening_balance_amount=opening_amount,
-            employee_custom_rate=custom_rate,
-            pay_group_rate=group_rate,
-            global_company_preference_rate=global_rate,
-            global_rate_days=global_days,
-            company_rate=company_rate,
-            employee_cap=employee_cap,
-            pay_group_cap=group_cap,
-            company_cap=company_cap,
-            global_cap=global_cap,
+            date_of_joining=date_of_joining,
+            last_ticket_date=last_ticket_date,
+            opening_balance_days=opening_balance_days,
+            opening_balance_amount=opening_balance_amount,
+            employee_custom_rate=employee_custom_rate,
+            pay_group_rate=pay_group_rate,
+            global_company_preference_rate=global_company_preference_rate,
+            global_company_preference_days=global_company_preference_days,
+            max_entitlement_cap_rate=max_entitlement_cap_rate,
             requested_ticket_amount=requested_ticket_amount,
             excess_option=excess_option,
             tenure_months=tenure_months,
-            paid_days=paid_days,
-            current_year_spending=spending_for_calc,
-            ytd_paid_days=ytd_paid_days,
-            ytd_spending=ytd_spending,
-            policy=alloc_policy,
+            emi_amount=emi_amount,
         )
 
     def _decorate_allocation(
@@ -4778,6 +7448,64 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "dependent_coverage": settings.dependent_coverage,
             "static_conversion_rate": str(settings.static_conversion_rate),
         }
+        if employee is not None:
+            as_of = query.as_of_date
+            joined = query.date_of_joining
+            months = (as_of.year - joined.year) * 12 + (as_of.month - joined.month)
+            if as_of.day < joined.day:
+                months -= 1
+            months = max(0, months)
+            body["service_years"] = months // 12
+            body["service_months"] = months % 12
+            # Record only: one ticket per 24 months of 30-day service, joining day included.
+            service_days = max(0, rolling_day_serial(as_of) - rolling_day_serial(joined) + 1)
+            body["service_days"] = service_days
+            body["tickets_earned"] = service_days // (30 * 24)
+            taken = (
+                TicketRow.employee_id == employee.id,
+                TicketRow.deleted_at.is_(None),
+                TicketRow.status.in_(("draft", "submitted", "approved", "paid")),
+            )
+            body["tickets_taken"] = int(
+                session.scalar(select(func.count()).select_from(TicketRow).where(*taken)) or 0
+            )
+            latest = session.scalar(
+                select(TicketRow)
+                .where(*taken)
+                .order_by(TicketRow.travel_date.desc(), TicketRow.created_at.desc())
+                .limit(1)
+            )
+            body["register_last_ticket_date"] = (
+                latest.travel_date.isoformat() if latest is not None else None
+            )
+            body["register_last_ticket_code"] = latest.ticket_code if latest is not None else None
+            body["register_last_ticket_status"] = latest.status if latest is not None else None
+            leave = session.scalar(
+                select(TicketRow)
+                .where(*taken, TicketRow.leave_end_date.is_not(None))
+                .order_by(TicketRow.leave_end_date.desc(), TicketRow.created_at.desc())
+                .limit(1)
+            )
+            body["last_leave_start_date"] = (
+                leave.leave_start_date.isoformat()
+                if leave is not None and leave.leave_start_date is not None
+                else None
+            )
+            body["last_leave_end_date"] = (
+                leave.leave_end_date.isoformat() if leave is not None else None
+            )
+            body["last_leave_ticket_code"] = leave.ticket_code if leave is not None else None
+            came_back = (
+                session.scalar(
+                    select(LeaveReturnRow.actual_return_date).where(
+                        LeaveReturnRow.ticket_id == leave.id,
+                        LeaveReturnRow.deleted_at.is_(None),
+                    )
+                )
+                if leave is not None
+                else None
+            )
+            body["last_leave_returned_on"] = came_back.isoformat() if came_back else None
         if (
             employee_id is not None
             and settings.loan_recovery_method == "auto_deduct"
@@ -4804,6 +7532,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 ]
         return body
 
+    @app.get("/v1/fares/check")
+    def fare_check(
+        session: Annotated[Session, Depends(database)],
+        _: Annotated[Claims, Depends(authorized("admin", "hr", "manager", "finance"))],
+        origin: Annotated[str, Query(min_length=3, max_length=3)],
+        destination: Annotated[str, Query(min_length=3, max_length=3)],
+        amount: Annotated[Decimal, Query(ge=0)],
+        as_of: date | None = None,
+        exclude_ticket_id: str | None = None,
+    ) -> dict[str, Any]:
+        from airfare_management.application.fare_policy import check_fare
+
+        return check_fare(
+            session,
+            origin,
+            destination,
+            amount,
+            as_of or date.today(),
+            exclude_ticket_id=exclude_ticket_id,
+        )
+
     @app.post("/v1/allocations/preview")
     def allocation_preview(
         payload: AllocationPreviewRequest,
@@ -4826,6 +7575,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             requested_ticket_amount=payload.requested_ticket_amount,
             excess_option=payload.excess_option,
             tenure_months=payload.tenure_months,
+            emi_amount=payload.emi_amount,
         )
         return _decorate_allocation(
             session, AllocationQueryHandler().handle(query), query, payload.employee_id
@@ -4839,6 +7589,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         if payload.origin_code.upper() == payload.destination_code.upper():
             raise DomainError("invalid_route", "Origin and destination must differ.")
+        _assert_no_same_date_ticket(session, payload.employee_id, payload.as_of_date)
+        _assert_ticket_date_order(session, payload.employee_id, payload.as_of_date)
+        ess_request: EssRequestRow | None = None
+        if payload.ess_request_id is not None:
+            ess_request = session.get(EssRequestRow, str(payload.ess_request_id))
+            if ess_request is None or ess_request.deleted_at is not None:
+                raise DomainError("not_found", "ESS request not found.")
+            if ess_request.employee_id != payload.employee_id:
+                raise DomainError(
+                    "ess_employee_mismatch", "This ESS request belongs to another employee."
+                )
+            if ess_request.status != "approved" or ess_request.ticket_id:
+                raise DomainError(
+                    "ess_not_approved",
+                    "Only an approved ESS request without a ticket can be allocated.",
+                )
         query = _allocation_query(
             session,
             employee_id=payload.employee_id,
@@ -4855,6 +7621,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             requested_ticket_amount=payload.requested_ticket_amount,
             excess_option=payload.excess_option,
             tenure_months=payload.tenure_months,
+            emi_amount=payload.emi_amount,
         )
         preview = AllocationQueryHandler().handle(query)
         entitlement = preview.entitlement
@@ -4926,23 +7693,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "An outstanding loan must be cleared before new claims "
                 "(recovery priority: after accrual).",
             )
-        issued_ticket_cost = (
-            entitlement.final_entitlement_amount
-            if settlement.option is ExcessSettlementOption.ENTITLEMENT_AMOUNT
-            else payload.requested_ticket_amount
+        # Always store the Allocation ticket fare (requested). Settlement / drawn
+        # entitlement handle the cap — do not overwrite ticket_cost for ENTITLEMENT_AMOUNT
+        # or reports and Allocation disagree on the fare.
+        issued_ticket_cost = payload.requested_ticket_amount
+        drawn_entitlement = ticket_drawn_amount(
+            issued_ticket_cost, entitlement.final_entitlement_amount, settlement.option
         )
         approval_ref = str(payload.manager_approval or "").strip()
-        wa_recipients = _parse_whatsapp_recipients(
-            payload.manager_whatsapp_numbers,
-            payload.manager_whatsapp,
+        employee_row = session.scalar(
+            select(EmployeeRow).where(
+                EmployeeRow.id == payload.employee_id,
+                EmployeeRow.deleted_at.is_(None),
+            )
         )
+        wa_plan = _resolve_allocation_wa_recipients(
+            manager_sources=[payload.manager_whatsapp_numbers, payload.manager_whatsapp],
+            employee=employee_row,
+            session=session,
+        )
+        wa_recipients = list(wa_plan["recipients"])
         settings = get_settings()
         notify_wa = bool(getattr(payload, "notify_whatsapp", False))
         if notify_wa and settings.evolution_enabled and not wa_recipients:
             raise DomainError(
                 "manager_whatsapp_required",
-                "At least one valid Manager WhatsApp number (8–15 digits) is required "
-                "when Issue & WhatsApp is selected.",
+                "No WhatsApp recipients resolved. Set the manager/HR/MD lists in Settings, "
+                "or ensure the employee master WhatsApp is on file.",
             )
         if is_loan_settlement(settlement.option) and not approval_ref:
             raise DomainError(
@@ -4968,8 +7745,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "before issue. Each issued allocation counts as one claim "
                 "(round trip going+return as one ticket = one claim).",
             )
+        from airfare_management.application.fare_policy import check_fare
+
+        fare = check_fare(
+            session,
+            payload.origin_code,
+            payload.destination_code,
+            payload.requested_ticket_amount,
+            payload.as_of_date,
+        )
+        fare_reason = payload.fare_reason.strip()
+        if fare["reason_required"] and not fare_reason:
+            raise DomainError(
+                "fare_reason_required",
+                f"Fare check is red: {fare['message']} Enter the reason for the higher fare.",
+            )
+        if fare["reason_required"] and not approval_ref:
+            raise DomainError(
+                "fare_approval_required",
+                f"Fare check is red: {fare['message']} Enter the approval authority.",
+            )
         note_parts: list[str] = []
-        note_parts.append(f"Trip type: {_trip_type_label(payload.trip_type)}")
+        note_parts.append(f"Trip type: {_trip_type_label(payload.trip_type, payload.notes)}")
+        if fare["light"] in {"amber", "red"}:
+            note_parts.append(f"Fare check: {fare['light'].upper()} - {fare['message']}")
+        if fare_reason:
+            note_parts.append(f"Fare reason: {fare_reason}")
         if payload.leave_start_date is not None and payload.leave_end_date is not None:
             note_parts.append(
                 f"Leave: {payload.leave_start_date.isoformat()} → "
@@ -4977,19 +7778,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         if approval_ref:
             note_parts.append(f"Approval authority: {approval_ref}")
+        if ess_request is not None:
+            note_parts.append(f"ESS request: {ess_request.id}")
         if wa_recipients:
-            note_parts.append(f"Manager WhatsApp: {', '.join(wa_recipients)}")
+            note_parts.append(f"WhatsApp fan-out: {', '.join(wa_recipients)}")
         user_notes = str(payload.notes or "").strip()
         if user_notes:
             note_parts.append(user_notes)
         composed_notes = "\n".join(note_parts)
+        # SELF_PAID_FULL / COMPANY_PAID: settlement excess is 0 (nothing recovered from
+        # the employee / pot). Store fare−pot as a marker so Ticket Cost can rebuild funds.
+        stored_excess = settlement.excess_cost
+        if settlement.option in {
+            ExcessSettlementOption.SELF_PAID_FULL,
+            ExcessSettlementOption.COMPANY_PAID,
+        }:
+            stored_excess = max(
+                Decimal("0"),
+                issued_ticket_cost - entitlement.final_entitlement_amount,
+            )
         ticket = TicketRow(
             employee_id=payload.employee_id,
             travel_date=payload.as_of_date,
             origin_code=payload.origin_code.upper(),
             destination_code=payload.destination_code.upper(),
             ticket_cost=issued_ticket_cost,
-            entitlement=entitlement.final_entitlement_amount,
+            entitlement=drawn_entitlement,
             company_paid=settlement.company_payout,
             excess_handling=settlement.option.value,
             scenario=entitlement.scenario.value,
@@ -4997,7 +7811,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             daily_rate=entitlement.daily_rate,
             airfare_rate=entitlement.airfare_rate,
             rate_source=entitlement.rate_source.value,
-            excess_cost=settlement.excess_cost,
+            excess_cost=stored_excess,
             employee_payable=settlement.employee_payable,
             company_payout=settlement.company_payout,
             last_ticket_date=entitlement.last_ticket_date,
@@ -5005,11 +7819,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             leave_start_date=payload.leave_start_date,
             leave_end_date=payload.leave_end_date,
             tenure_months=settlement.tenure_months,
-            status="approved",
+            # Trip purpose (FINAL / RETURN_LATER / RETURN_BACK) is encoded in notes —
+            # tickets table has no trip_type column; reporting parses notes.
+            # Entry lands in Waiting for approval; Approve → Waiting for payment → Paid.
+            status="submitted",
             notes=composed_notes,
         )
         session.add(ticket)
         session.flush()
+        ess_whatsapp: dict[str, Any] | None = None
+        if ess_request is not None:
+            _ess_claim_version(session, ess_request, ess_request.version)
+            ess_request.ticket_id = ticket.id
+            ess_request.status = "allocated"
+            if payload.notify_whatsapp:
+                ess_whatsapp = _notify_ess_whatsapp(session, ess_request, "allocated", ticket=ticket)
         loan = None
         if (
             is_loan_settlement(settlement.option)
@@ -5017,43 +7841,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             and settlement.emi is not None
             and settlement.tenure_months is not None
         ):
-            due = _first_of_next_month(payload.as_of_date)
-            loan = LoanRow(
+            loan = _new_settlement_loan(
+                session,
                 employee_id=payload.employee_id,
-                source_ticket_id=ticket.id,
+                ticket_id=ticket.id,
                 principal=settlement.loan_principal,
-                annual_rate=policy.loan_interest_rate,
-                installments=settlement.tenure_months,
-                monthly_installment=quantize_money(
-                    calculate_emi(
-                        settlement.loan_principal,
-                        policy.loan_interest_rate,
-                        settlement.tenure_months,
-                    )
-                ),
-                outstanding=settlement.loan_principal,
-                status="active",
-                first_due_date=due,
-            )
-            session.add(loan)
-            session.flush()
-            LoanRepository(session).replace_schedule(
-                loan.id,
-                build_amortization_schedule(
-                    settlement.loan_principal,
-                    policy.loan_interest_rate,
-                    settlement.tenure_months,
-                    loan.first_due_date,
-                ),
+                rate=policy.loan_interest_rate,
+                settlement=settlement,
+                first_due=_first_of_next_month(payload.as_of_date),
             )
         from airfare_management.infrastructure import finance_ledger as finance_gl
 
-        employee_row = session.scalar(
-            select(EmployeeRow).where(
-                EmployeeRow.id == payload.employee_id,
-                EmployeeRow.deleted_at.is_(None),
-            )
-        )
         if employee_row is not None:
             finance_gl.safe_post(
                 session,
@@ -5067,6 +7865,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 employee_payable=settlement.employee_payable,
                 ticket_cost=issued_ticket_cost,
                 excess_handling=settlement.option.value,
+                entitlement_drawn=drawn_entitlement,
                 actor="system",
             )
         body = _decorate_allocation(session, preview, query, payload.employee_id)
@@ -5075,6 +7874,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "attempted": False,
                 "skipped": "notify_disabled",
                 "recipients": list(wa_recipients),
+                **{k: wa_plan[k] for k in ("managers", "employee", "include_employee", "employee_on_file")},
             }
         elif bool(getattr(payload, "defer_whatsapp", False)):
             whatsapp_notify = {
@@ -5082,6 +7882,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "deferred": True,
                 "skipped": "defer_whatsapp",
                 "recipients": list(wa_recipients),
+                **{k: wa_plan[k] for k in ("managers", "employee", "include_employee", "employee_on_file")},
             }
         else:
             whatsapp_notify = _notify_allocation_whatsapp(
@@ -5095,6 +7896,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 prepared_by=claims.username or "",
                 purpose="issue",
                 trip_type=payload.trip_type,
+                include_slip=bool(getattr(payload, "wa_include_slip", True)),
+                include_ticket_doc=bool(getattr(payload, "wa_include_ticket_doc", True)),
+                include_leave_doc=bool(getattr(payload, "wa_include_leave_doc", True)),
+                include_merged=bool(getattr(payload, "wa_include_merged", False)),
+            )
+            whatsapp_notify.update(
+                {k: wa_plan[k] for k in ("managers", "employee", "include_employee", "employee_on_file")}
             )
         body.update(
             {
@@ -5106,9 +7914,212 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "version": ticket.version,
                 "message": _allocation_saved_message(ticket, loan),
                 "whatsapp": whatsapp_notify,
+                "ess_whatsapp": ess_whatsapp,
+                "fare_check": fare,
             }
         )
         return body
+
+    def _ticket_slip_pdf(
+        session: Session,
+        ticket_id: str,
+        username: str | None,
+        claims: Claims | None = None,
+    ) -> tuple[bytes, str]:
+        """Render a saved ticket's A4 allocation slip; returns the PDF and the employee code."""
+        ticket = session.scalar(
+            select(TicketRow).where(TicketRow.id == ticket_id, TicketRow.deleted_at.is_(None))
+        )
+        if ticket is None:
+            raise HTTPException(status_code=404, detail="Ticket not found")
+        linked_loan = _active_source_loan(session, ticket.id)
+        employee = session.scalar(
+            select(EmployeeRow).where(
+                EmployeeRow.id == ticket.employee_id,
+                EmployeeRow.deleted_at.is_(None),
+            )
+        )
+        company_id, body = _build_ticket_allocation_print_data(
+            session,
+            ticket,
+            employee,
+            linked_loan,
+            prepared_by=username,
+        )
+        if company_id is None:
+            raise HTTPException(status_code=400, detail="No company found for allocation print")
+        # Tenant gate: non-admin users cannot pull another company's ticket PDF by UUID.
+        if claims is not None:
+            enforce_company_scope(
+                session,
+                roles=claims.roles,
+                user_id=str(claims.subject),
+                company_id=str(company_id),
+            )
+        pdf = render_allocation_print_pdf(
+            session,
+            branding_root=attachment_root / "branding",
+            company_id=company_id,
+            data=body,
+            prepared_by=username,
+        )
+        return pdf, str(body.get("employee_code") or "allocation")
+
+    @app.get("/v1/allocations/whatsapp/policy")
+    def get_allocation_whatsapp_policy(
+        session: Annotated[Session, Depends(database)],
+        _: Annotated[Claims, Depends(authorized("admin", "hr", "manager", "finance"))],
+    ) -> dict[str, Any]:
+        """Allocation WhatsApp send rules (one PDF pack by default)."""
+        from airfare_management.application.allocation_whatsapp import load_allocation_wa_policy
+
+        return load_allocation_wa_policy(session).to_dict()
+
+    @app.put("/v1/allocations/whatsapp/policy")
+    def put_allocation_whatsapp_policy(
+        payload: AllocationWhatsAppPolicyRequest,
+        session: Annotated[Session, Depends(database)],
+        _: Annotated[Claims, Depends(authorized("admin", "hr"))],
+    ) -> dict[str, Any]:
+        from airfare_management.application.allocation_whatsapp import save_allocation_wa_policy
+
+        try:
+            policy = save_allocation_wa_policy(
+                session,
+                {
+                    "attachment_mode": payload.attachment_mode,
+                    "send_text": payload.send_text,
+                    "caption_style": payload.caption_style,
+                    "include_employee": payload.include_employee,
+                },
+            )
+        except ValueError as exc:
+            raise DomainError("invalid_wa_policy", str(exc)) from exc
+        return policy.to_dict()
+
+    @app.post("/v1/allocations/{ticket_id}/whatsapp/preview")
+    def preview_allocation_whatsapp(
+        ticket_id: UUID,
+        session: Annotated[Session, Depends(database)],
+        claims: Annotated[Claims, Depends(authorized("admin", "hr", "manager", "finance"))],
+    ) -> dict[str, Any]:
+        """Dry-run: show text + the single attachment plan without sending."""
+        from airfare_management.application.allocation_whatsapp import (
+            build_allocation_wa_caption,
+            build_allocation_wa_text,
+            load_allocation_wa_policy,
+        )
+
+        policy = load_allocation_wa_policy(session)
+        ticket = session.scalar(
+            select(TicketRow).where(TicketRow.id == str(ticket_id), TicketRow.deleted_at.is_(None))
+        )
+        if ticket is None:
+            raise DomainError("not_found", "Ticket not found.")
+        employee = session.scalar(
+            select(EmployeeRow).where(
+                EmployeeRow.id == ticket.employee_id,
+                EmployeeRow.deleted_at.is_(None),
+            )
+        )
+        slip, code = _ticket_slip_pdf(session, str(ticket_id), claims.username, claims=claims)
+        ticket_code = str(ticket.ticket_code or ticket.id)
+        pack = False
+        attachment_kind = "a4_pdf"
+        size = len(slip)
+        filename = f"airfare-allocation-{code}-{ticket_code}.pdf"
+        if policy.attachment_mode == "single_pack":
+            merged_doc = _build_allocation_merged_whatsapp_doc(
+                session,
+                attachment_root,
+                str(ticket.id),
+                slip=slip,
+                code=ticket_code[:64],
+            )
+            if merged_doc and merged_doc.get("bytes"):
+                pack = True
+                attachment_kind = "merged_pack"
+                size = len(merged_doc["bytes"])
+                filename = f"airfare-allocation-{code}-{ticket_code}.pdf"
+        emp_label = f"{employee.code} — {employee.full_name}" if employee else ""
+        text = build_allocation_wa_text(
+            purpose="issue",
+            ticket_code=ticket_code,
+            employee_label=emp_label,
+            travel_date=ticket.travel_date,
+            leave_start=getattr(ticket, "leave_start_date", None),
+            leave_end=getattr(ticket, "leave_end_date", None),
+            origin=str(ticket.origin_code or ""),
+            destination=str(ticket.destination_code or ""),
+            trip_label="",
+            ticket_amount=ticket.ticket_cost,
+            entitlement=ticket.entitlement,
+            excess=ticket.excess_cost,
+            settlement=ticket.excess_handling,
+            approval_ref="",
+            pack_attached=pack,
+            style=policy.caption_style,
+        )
+        caption = build_allocation_wa_caption(
+            ticket_code=ticket_code, style=policy.caption_style, pack=pack
+        )
+        wa_plan = _resolve_allocation_wa_recipients(
+            manager_sources=[],
+            employee=employee,
+            session=session,
+        )
+        return {
+            "policy": policy.to_dict(),
+            "ticket_id": str(ticket.id),
+            "ticket_code": ticket_code,
+            "text": text if policy.send_text else "",
+            "caption": caption,
+            "attachments": [
+                {
+                    "kind": attachment_kind,
+                    "filename": filename,
+                    "size_bytes": size,
+                    "pack": pack,
+                }
+            ],
+            "attachments_count": 1,
+            "rule": (
+                "Settings distribution (managers/HR/MD) + employee master (when on file) "
+                "· one PDF pack."
+            ),
+            "recipients": wa_plan,
+            "employee": {
+                "id": str(employee.id) if employee else None,
+                "code": employee.code if employee else None,
+                "name": employee.full_name if employee else None,
+                "whatsapp_mobile": getattr(employee, "whatsapp_mobile", None) if employee else None,
+            },
+        }
+
+    @app.get("/v1/allocations/{ticket_id}/documents.pdf")
+    def allocation_documents_pdf(
+        ticket_id: UUID,
+        session: Annotated[Session, Depends(database)],
+        claims: Annotated[Claims, Depends(authorized("admin", "hr", "manager", "finance"))],
+    ) -> Response:
+        """One PDF: allocation slip, then latest ticket document, then leave settlement."""
+        slip, code = _ticket_slip_pdf(session, str(ticket_id), claims.username, claims=claims)
+        parts, _missing = _allocation_merge_parts(
+            session, attachment_root, str(ticket_id), slip=slip, code=code
+        )
+        merged = merge_documents(parts)
+        return Response(
+            content=merged.pdf,
+            media_type="application/pdf",
+            headers={
+                # inline so the allocation viewer can preview; download still works via filename
+                "Content-Disposition": f'inline; filename="airfare-documents-{code}.pdf"',
+                "X-Content-Type-Options": "nosniff",
+                "X-Documents-Merged": str(len(parts) - len(merged.skipped)),
+                "X-Documents-Skipped": str(len(merged.skipped)),
+                "Cache-Control": "no-store",
+            },
+        )
 
     @app.post("/v1/allocations/print")
     @app.post("/v1/allocations/print.pdf")
@@ -5118,8 +8129,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         claims: Annotated[Claims, Depends(authorized("admin", "hr", "manager", "finance"))],
     ) -> Response:
         """Generate a professional A4 airfare allocation print PDF from MSSQL."""
-        ticket: TicketRow | None = None
-        linked_loan: LoanRow | None = None
         employee_id = payload.employee_id
         as_of_date = payload.as_of_date
         requested_ticket_amount = payload.requested_ticket_amount
@@ -5132,39 +8141,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         status = payload.status
 
         if payload.ticket_id is not None:
-            ticket = session.scalar(
-                select(TicketRow).where(
-                    TicketRow.id == str(payload.ticket_id),
-                    TicketRow.deleted_at.is_(None),
-                )
+            pdf, code = _ticket_slip_pdf(
+                session, str(payload.ticket_id), claims.username, claims=claims
             )
-            if ticket is None:
-                raise HTTPException(status_code=404, detail="Ticket not found")
-            linked_loan = _active_source_loan(session, ticket.id)
-            employee = session.scalar(
-                select(EmployeeRow).where(
-                    EmployeeRow.id == ticket.employee_id,
-                    EmployeeRow.deleted_at.is_(None),
-                )
-            )
-            company_id, body = _build_ticket_allocation_print_data(
-                session,
-                ticket,
-                employee,
-                linked_loan,
-                prepared_by=claims.username,
-            )
-            if company_id is None:
-                raise HTTPException(status_code=400, detail="No company found for allocation print")
-            branding_root = Path(config.attachment_root).resolve() / "branding"
-            pdf = render_allocation_print_pdf(
-                session,
-                branding_root=branding_root,
-                company_id=company_id,
-                data=body,
-                prepared_by=claims.username,
-            )
-            code = body.get("employee_code") or "allocation"
             filename = f"airfare-allocation-{code}.pdf"
             return Response(
                 content=pdf,
@@ -5188,6 +8167,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             requested_ticket_amount=requested_ticket_amount,
             excess_option=excess_option,
             tenure_months=tenure_months,
+            emi_amount=payload.emi_amount,
         )
         body = _decorate_allocation(
             session, AllocationQueryHandler().handle(query), query, employee_id
@@ -5367,8 +8347,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def loan_preview(
         payload: LoanPreviewRequest,
         _: Annotated[Claims, Depends(authorized("admin", "hr", "manager", "finance"))],
-    ) -> dict[str, Decimal]:
-        return {"monthly_installment": calculate_emi(**payload.model_dump())}
+    ) -> dict[str, Any]:
+        terms = resolve_loan_terms(
+            payload.principal,
+            payload.annual_rate,
+            installments=payload.installments,
+            fixed_payment=payload.emi_amount,
+        )
+        return {
+            "monthly_installment": terms.payment,
+            "installments": terms.installments,
+            "last_installment": terms.last_payment,
+            "total_payable": terms.total_payable,
+            "total_interest": terms.total_interest,
+            "repayment_basis": terms.basis,
+        }
 
     @app.post("/v1/loans/run-emi")
     def run_emi(
@@ -5409,10 +8402,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         repo = LoanRepository(session)
         results: list[dict[str, Any]] = []
         for loan in loans:
-            schedule = build_amortization_schedule(
-                loan.outstanding, loan.annual_rate, loan.installments, loan.first_due_date
-            )
-            repo.replace_schedule(loan.id, schedule)
+            plan = _loan_plan(session, loan)
+            fresh = [part for part in plan if isinstance(part, LoanInstallment)]
+            if fresh:
+                repo.replace_schedule(loan.id, fresh)
             results.append(
                 {
                     "loan_id": loan.id,
@@ -5425,7 +8418,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "outstanding": loan.outstanding,
                     "status": loan.status,
                     "first_due_date": loan.first_due_date,
-                    "schedule": [_installment_payload(part) for part in schedule],
+                    **_loan_terms_payload(loan, plan),
+                    "schedule": _loan_schedule_payload(loan, plan),
                 }
             )
         return {
@@ -5450,13 +8444,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> list[dict[str, Any]]:
         query = select(LoanRow).where(LoanRow.deleted_at.is_(None))
         scope = scoped_employee_id(session, claims)
+        joined_employee = False
         if scope is not None:
             query = query.where(LoanRow.employee_id == scope)
         elif employee_id is not None:
             query = query.where(LoanRow.employee_id == employee_id)
+        else:
+            company_scope = scoped_company_id(
+                session, roles=claims.roles, user_id=str(claims.subject)
+            )
+            if company_scope is not None:
+                query = query.join(EmployeeRow, LoanRow.employee_id == EmployeeRow.id).where(
+                    EmployeeRow.company_id == company_scope
+                )
+                joined_employee = True
         if search:
             term = f"%{search}%"
-            query = query.join(EmployeeRow).where(
+            if not joined_employee:
+                query = query.join(EmployeeRow, LoanRow.employee_id == EmployeeRow.id)
+            query = query.where(
                 EmployeeRow.code.ilike(term) | EmployeeRow.full_name.ilike(term)
             )
         if status is not None:
@@ -5468,6 +8474,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "status": LoanRow.status,
         }[sort_by]
         ordering = sort_column.desc() if sort_order == "desc" else sort_column.asc()
+        items = list(
+            session.scalars(query.order_by(ordering, LoanRow.id).limit(limit).offset(offset))
+        )
+        paid_by_loan = {
+            loan_id: (total, last_paid)
+            for loan_id, total, last_paid in session.execute(
+                select(
+                    LoanPaymentRow.loan_id,
+                    func.coalesce(func.sum(LoanPaymentRow.amount), 0),
+                    func.max(LoanPaymentRow.paid_on),
+                )
+                .where(
+                    LoanPaymentRow.loan_id.in_([item.id for item in items] or ["__none__"]),
+                    LoanPaymentRow.deleted_at.is_(None),
+                )
+                .group_by(LoanPaymentRow.loan_id)
+            ).all()
+        }
+        entries_by_loan = dict(
+            session.execute(
+                select(LoanPaymentRow.loan_id, func.count())
+                .where(LoanPaymentRow.loan_id.in_([item.id for item in items] or ["__none__"]))
+                .group_by(LoanPaymentRow.loan_id)
+            ).all()
+        )
+        stored_plans = LoanRepository(session).schedules([item.id for item in items])
         return _attach_employees(
             session,
             [
@@ -5487,13 +8519,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         "first_due_date",
                         "version",
                     ),
+                    **_loan_terms_payload(
+                        item, _plan_from(item, stored_plans.get(item.id, ()))
+                    ),
                     "loan_number": item.loan_number,
                     "loan_code": item.loan_code,
+                    "paid_amount": quantize_money(
+                        Decimal(str(paid_by_loan.get(item.id, (0, None))[0]))
+                    ),
+                    "last_paid_on": paid_by_loan.get(item.id, (0, None))[1],
+                    "payment_entries": int(entries_by_loan.get(item.id, 0)),
                     "format": conditional_format(status=item.status, amount=item.outstanding),
                 }
-                for item in session.scalars(
-                    query.order_by(ordering, LoanRow.id).limit(limit).offset(offset)
-                )
+                for item in items
             ],
         )
 
@@ -5503,17 +8541,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         session: Annotated[Session, Depends(database)],
         _: Annotated[Claims, Depends(authorized("admin", "hr", "finance"))],
     ) -> dict[str, Any]:
-        monthly = calculate_emi(payload.principal, payload.annual_rate, payload.installments)
+        terms = resolve_loan_terms(
+            payload.principal,
+            payload.annual_rate,
+            installments=payload.installments,
+            fixed_payment=payload.emi_amount,
+        )
         _require_active_employee(session, payload.employee_id)
         item = LoanRow(
-            **payload.model_dump(), monthly_installment=monthly, outstanding=payload.principal
+            **payload.model_dump(exclude={"installments", "emi_amount"}),
+            installments=terms.installments,
+            monthly_installment=terms.payment,
+            repayment_basis=terms.basis,
+            outstanding=payload.principal,
         )
         session.add(item)
         session.flush()
         LoanRepository(session).replace_schedule(
             item.id,
             build_amortization_schedule(
-                item.principal, item.annual_rate, item.installments, item.first_due_date
+                item.principal,
+                item.annual_rate,
+                item.installments,
+                item.first_due_date,
+                payment=terms.payment,
             ),
         )
         if not item.source_ticket_id:
@@ -5542,15 +8593,40 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "id",
                 "employee_id",
                 "principal",
+                "installments",
                 "monthly_installment",
                 "outstanding",
                 "status",
                 "first_due_date",
                 "version",
             ),
+            "repayment_basis": terms.basis,
+            "last_installment": terms.last_payment,
             "loan_number": item.loan_number,
             "loan_code": item.loan_code,
         }
+
+    @app.post("/v1/loans/opening", status_code=201)
+    def create_opening_loan_route(
+        payload: OpeningLoanCreate,
+        session: Annotated[Session, Depends(database)],
+        claims: Annotated[Claims, Depends(authorized("admin", "hr", "finance"))],
+    ) -> dict[str, Any]:
+        """Bring a part-paid loan forward. Posts the balance to opening equity, not to cash."""
+        from airfare_management.application.opening_loans import create_opening_loan
+
+        return create_opening_loan(
+            session,
+            employee_id=payload.employee_id,
+            principal=payload.principal,
+            already_paid=payload.already_paid,
+            annual_rate=payload.annual_rate,
+            installments=payload.installments,
+            emi_amount=payload.emi_amount,
+            first_due_date=payload.first_due_date,
+            as_of=payload.as_of or date.today(),
+            actor=str(claims.subject),
+        )
 
     @app.get("/v1/loans/{loan_id}/schedule")
     def loan_schedule(
@@ -5561,11 +8637,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         item = session.get(LoanRow, loan_id)
         if item is None:
             raise HTTPException(404, "Loan not found.")
-        persisted = LoanRepository(session).schedule(loan_id)
-        parts: Sequence[LoanInstallment | LoanInstallmentRow] = persisted or build_amortization_schedule(
-            item.outstanding, item.annual_rate, item.installments, item.first_due_date
-        )
-        return [_installment_payload(part) for part in parts]
+        return _loan_schedule_payload(item, _loan_plan(session, item))
+
+    @app.get("/v1/loans/{loan_id}/payments")
+    def loan_payments(
+        loan_id: str,
+        session: Annotated[Session, Depends(database)],
+        claims: Annotated[Claims, Depends(authenticated)],
+        include_reversed: bool = False,
+    ) -> list[dict[str, Any]]:
+        from airfare_management.application.loan_payments import payment_ledger
+
+        item = session.get(LoanRow, loan_id)
+        scope = scoped_employee_id(session, claims)
+        if (
+            item is None
+            or item.deleted_at is not None
+            or (scope is not None and str(item.employee_id) != str(scope))
+        ):
+            raise DomainError("not_found", "Loan not found.")
+        if scope is not None:
+            return [{**row, "history": []} for row in payment_ledger(session, item)]
+        return payment_ledger(session, item, include_reversed=include_reversed)
 
     @app.post("/v1/loans/{loan_id}/payments", status_code=201)
     def post_payment(
@@ -5606,19 +8699,61 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 amount=payload.amount,
                 actor="system",
             )
-        if item.status != "settled" and item.outstanding > 0:
-            LoanRepository(session).replace_schedule(
-                item.id,
-                build_amortization_schedule(
-                    item.outstanding, item.annual_rate, item.installments, item.first_due_date
-                ),
-            )
         return {
             "payment_id": payment.id,
             "outstanding": item.outstanding,
             "status": item.status,
             "version": item.version,
         }
+
+    def _locked_payment_guard(session: Session, payment_id: str) -> None:
+        payment = session.get(LoanPaymentRow, payment_id)
+        if payment is not None:
+            _assert_unlocked(session, payment.created_at, "Loan payments")
+
+    @app.put("/v1/loans/{loan_id}/payments/{payment_id}")
+    def edit_payment(
+        loan_id: UUID,
+        payment_id: UUID,
+        payload: LoanPaymentEdit,
+        session: Annotated[Session, Depends(database)],
+        _: Annotated[Claims, Depends(authorized("admin", "finance"))],
+    ) -> dict[str, Any]:
+        """Correct a paid EMI (amount / date / reference) and rebalance the loan."""
+        from airfare_management.application.loan_payments import edit_loan_payment
+
+        _locked_payment_guard(session, str(payment_id))
+        return edit_loan_payment(
+            session,
+            str(loan_id),
+            str(payment_id),
+            amount=payload.amount,
+            paid_on=payload.paid_on,
+            reference=payload.reference,
+            reason=payload.reason,
+            version=payload.version,
+            today=date.today(),
+        )
+
+    @app.delete("/v1/loans/{loan_id}/payments/{payment_id}")
+    def delete_payment(
+        loan_id: UUID,
+        payment_id: UUID,
+        payload: LoanPaymentDelete,
+        session: Annotated[Session, Depends(database)],
+        _: Annotated[Claims, Depends(authorized("admin", "finance"))],
+    ) -> dict[str, Any]:
+        """Remove a paid EMI: balance restored, ledger reversed, reason audited."""
+        from airfare_management.application.loan_payments import delete_loan_payment
+
+        _locked_payment_guard(session, str(payment_id))
+        return delete_loan_payment(
+            session,
+            str(loan_id),
+            str(payment_id),
+            reason=payload.reason,
+            version=payload.version,
+        )
 
     @app.post("/v1/loans/{loan_id}/defer")
     def defer_loan(
@@ -5642,10 +8777,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         item.first_due_date = payload.deferred_until
         item.version += 1
         LoanRepository(session).replace_schedule(
-            item.id,
-            build_amortization_schedule(
-                item.outstanding, item.annual_rate, item.installments, item.first_due_date
-            ),
+            item.id, rebuild_loan_plan(item, item.outstanding, item.first_due_date)
         )
         return _row(item, "id", "status", "deferred_until", "version")
 
@@ -5681,15 +8813,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         item.status = "active"
         item.deferred_until = None
         item.first_due_date = resume_from
-        item.monthly_installment = quantize_money(
-            calculate_emi(item.outstanding, item.annual_rate, item.installments)
-        )
         item.version += 1
         LoanRepository(session).replace_schedule(
-            item.id,
-            build_amortization_schedule(
-                item.outstanding, item.annual_rate, item.installments, item.first_due_date
-            ),
+            item.id, rebuild_loan_plan(item, item.outstanding, item.first_due_date)
         )
         return {
             **_row(item, "id", "status", "deferred_until", "first_due_date", "outstanding", "version"),
@@ -5711,32 +8837,45 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise DomainError("stale_version", "The loan was modified by another user.")
         if item.status == "settled":
             raise DomainError("invalid_restructure", "A settled loan cannot be restructured.")
-        item.annual_rate = payload.annual_rate
-        item.installments = payload.installments
-        item.first_due_date = payload.first_due_date
-        item.monthly_installment = calculate_emi(
-            item.outstanding, payload.annual_rate, payload.installments
+        terms = resolve_loan_terms(
+            item.outstanding,
+            payload.annual_rate,
+            installments=payload.installments,
+            fixed_payment=payload.emi_amount,
         )
+        item.annual_rate = payload.annual_rate
+        item.installments = terms.installments
+        item.first_due_date = payload.first_due_date
+        item.monthly_installment = terms.payment
+        item.repayment_basis = terms.basis
         item.status = "active"
         item.deferred_until = None
         item.version += 1
         LoanRepository(session).replace_schedule(
             item.id,
             build_amortization_schedule(
-                item.outstanding, item.annual_rate, item.installments, item.first_due_date
+                item.outstanding,
+                item.annual_rate,
+                item.installments,
+                item.first_due_date,
+                payment=terms.payment,
             ),
         )
-        return _row(
-            item,
-            "id",
-            "outstanding",
-            "annual_rate",
-            "installments",
-            "monthly_installment",
-            "first_due_date",
-            "status",
-            "version",
-        )
+        return {
+            **_row(
+                item,
+                "id",
+                "outstanding",
+                "annual_rate",
+                "installments",
+                "monthly_installment",
+                "first_due_date",
+                "status",
+                "version",
+            ),
+            "repayment_basis": terms.basis,
+            "last_installment": terms.last_payment,
+        }
 
     @app.post("/v1/loans/bulk-settle")
     def bulk_settle_loans(
@@ -5786,17 +8925,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if item.version != if_match:
             raise DomainError("stale_version", "The loan was modified by another user.")
         _assert_unlocked(session, item.created_at, "Loans")
-        has_payments = session.scalar(
-            select(func.count())
-            .select_from(LoanPaymentRow)
-            .where(
-                LoanPaymentRow.loan_id == item.id,
-                LoanPaymentRow.deleted_at.is_(None),
+        from airfare_management.application.opening_loans import OPENING_REFERENCE
+        from airfare_management.infrastructure import finance_ledger as finance_gl
+
+        payments = list(
+            session.scalars(
+                select(LoanPaymentRow).where(
+                    LoanPaymentRow.loan_id == item.id,
+                    LoanPaymentRow.deleted_at.is_(None),
+                )
             )
         )
-        if has_payments:
+        if any((payment.reference or "") != OPENING_REFERENCE for payment in payments):
             raise DomainError("loan_has_payments", "A loan with payments cannot be deleted.")
-        item.deleted_at = datetime.now(UTC)
+        now = datetime.now(UTC)
+        for payment in payments:
+            payment.deleted_at = now
+            payment.version += 1
+        employee = session.get(EmployeeRow, item.employee_id)
+        if employee is not None and item.outstanding > 0:
+            finance_gl.safe_post(
+                session,
+                finance_gl.post_loan_opening_reversal,
+                company_id=employee.company_id,
+                employee_id=item.employee_id,
+                loan_id=item.id,
+                entry_date=date.today(),
+                outstanding=item.outstanding,
+                actor="system",
+            )
+        item.deleted_at = now
         item.version += 1
         return Response(status_code=204)
 
@@ -5827,6 +8985,100 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             item, "id", "scope_type", "scope_id", "preference_key", "value", "is_locked", "version"
         )
 
+    @app.put("/v1/preferences/me")
+    def upsert_my_preference(
+        payload: MyPreferenceUpsert,
+        session: Annotated[Session, Depends(database)],
+        claims: Annotated[Claims, Depends(authenticated)],
+    ) -> dict[str, Any]:
+        """Self-service appearance preference; ``value=None`` falls back to the company default."""
+        item = session.scalar(
+            select(PreferenceRow).where(
+                PreferenceRow.scope_type == "user",
+                PreferenceRow.scope_id == str(claims.subject),
+                PreferenceRow.preference_key == payload.preference_key,
+                PreferenceRow.deleted_at.is_(None),
+            )
+        )
+        if payload.value is None:
+            if item is not None:
+                item.deleted_at = datetime.now(UTC)
+        elif item is None:
+            item = PreferenceRow(
+                scope_type="user",
+                scope_id=str(claims.subject),
+                preference_key=payload.preference_key,
+                value=payload.value,
+                is_locked=False,
+            )
+            session.add(item)
+        elif item.value != payload.value:
+            item.value = payload.value
+            item.version += 1
+        session.flush()
+        preference_cache.clear()
+        return {"preference_key": payload.preference_key, "value": payload.value}
+
+    help_ask_last: dict[str, float] = {}
+
+    @app.get("/v1/help/guide")
+    def help_guide(
+        session: Annotated[Session, Depends(database)],
+        _: Annotated[Claims, Depends(authenticated)],
+    ) -> dict[str, Any]:
+        """User guide sections from the MSSQL help library, for the in-app Help page."""
+        from airfare_management.application.help_knowledge import help_guide_sections, help_stats
+
+        return {"sections": help_guide_sections(session), "library": help_stats(session)}
+
+    @app.post("/v1/help/ask")
+    def help_ask(
+        payload: HelpQuestion,
+        session: Annotated[Session, Depends(database)],
+        claims: Annotated[Claims, Depends(authenticated)],
+    ) -> dict[str, Any]:
+        """Any user: answer from the help library + product knowledge; live web search if not found."""
+        from airfare_management.ai_agent.grounded import answer_help_question
+
+        user = str(claims.subject)
+        now = time.monotonic()
+        if now - help_ask_last.get(user, 0.0) < HELP_ASK_COOLDOWN_SECONDS:
+            raise HTTPException(status_code=429, detail="Please wait a moment before asking again.")
+        help_ask_last[user] = now
+        account = session.get(UserRow, user)
+        return answer_help_question(
+            session,
+            payload.question.strip(),
+            actor=getattr(claims, "username", None),
+            actor_id=user,
+            style=payload.style,
+            history=[turn.model_dump() for turn in payload.history],
+            roles=set(claims.roles),
+            hidden=set(hidden_screens(claims.deny)),
+            own_employee_id=account.employee_id if account else None,
+        )
+
+    @app.post("/v1/help/feedback")
+    def help_feedback(
+        payload: HelpFeedback,
+        session: Annotated[Session, Depends(database)],
+        claims: Annotated[Claims, Depends(authenticated)],
+    ) -> dict[str, Any]:
+        """The asker rates an answer; the help assistant learns from it (stored in MSSQL)."""
+        from airfare_management.ai_agent.grounded import rate_answer
+
+        result = rate_answer(
+            session,
+            payload.answer_id,
+            helpful=payload.helpful,
+            note=payload.note.strip(),
+            actor_id=str(claims.subject),
+            actor=getattr(claims, "username", None),
+        )
+        if not result["recorded"]:
+            raise DomainError("not_found", "That answer is no longer available to rate.")
+        return result
+
     @app.get("/v1/preferences/effective")
     def effective_preferences(
         session: Annotated[Session, Depends(database)],
@@ -5845,9 +9097,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             pay_group,
             repair_center,
         )
-        cached = preference_cache.get(cache_key)
-        if cached is not None and cached[0] > time.monotonic():
-            return cached[1]
+        epoch = preference_cache.begin()
+        cached = preference_cache.read(cache_key)
+        if cached is not None:
+            return cached
         scopes = [
             ("global", ""),
             ("default", ""),
@@ -5883,9 +9136,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     effective[key] = item.value
                 if item.is_locked:
                     locked.add(key)
-        preference_cache[cache_key] = (
-            time.monotonic() + config.preference_cache_seconds,
+        # Approver WhatsApp numbers are for HR/admin forms — not every signed-in employee.
+        wa_staff = {"admin", "SYSTEM_ADMIN", "HR_MANAGER", "hr", "manager"}
+        if not claims.roles.intersection(wa_staff):
+            for key in list(effective):
+                low = str(key).casefold()
+                if "whatsapp" in low and "recipient" in low:
+                    effective.pop(key, None)
+        preference_cache.store(
+            cache_key,
             effective,
+            ttl=config.preference_cache_seconds,
+            epoch=epoch,
         )
         return effective
 
@@ -5905,36 +9167,64 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         """Persist one or more global rule-engine settings."""
         updated: list[str] = []
-        for key, raw in payload.settings.items():
+        for setting_key, raw in payload.settings.items():
             try:
-                value = validate_setting(key, raw)
+                value = validate_setting(setting_key, raw)
             except ValueError as exc:
                 raise DomainError("invalid_setting", str(exc)) from exc
-            item = session.scalar(
-                select(PreferenceRow).where(
-                    PreferenceRow.scope_type == "global",
-                    PreferenceRow.scope_id == "",
-                    PreferenceRow.preference_key == key,
-                    PreferenceRow.deleted_at.is_(None),
-                )
-            )
-            if item is None:
-                session.add(
-                    PreferenceRow(
-                        scope_type="global",
-                        scope_id="",
-                        preference_key=key,
-                        value=value if not isinstance(value, Decimal) else str(value),
-                        is_locked=False,
+            for key in (setting_key, *SETTING_MIRRORS.get(setting_key, ())):
+                item = session.scalar(
+                    select(PreferenceRow).where(
+                        PreferenceRow.scope_type == "global",
+                        PreferenceRow.scope_id == "",
+                        PreferenceRow.preference_key == key,
+                        PreferenceRow.deleted_at.is_(None),
                     )
                 )
-            else:
-                item.value = value if not isinstance(value, Decimal) else str(value)
-                item.version += 1
-            updated.append(key)
+                if item is None:
+                    session.add(
+                        PreferenceRow(
+                            scope_type="global",
+                            scope_id="",
+                            preference_key=key,
+                            value=value if not isinstance(value, Decimal) else str(value),
+                            is_locked=False,
+                        )
+                    )
+                else:
+                    item.value = value if not isinstance(value, Decimal) else str(value)
+                    item.version += 1
+            updated.append(setting_key)
         session.flush()
         preference_cache.clear()
         return {"updated": updated, "groups": catalog_with_values(session)}
+
+    def _assert_attachment_entity_access(
+        session: Session, claims: Claims, entity_id: UUID | str
+    ) -> None:
+        """Caller may only touch attachments whose ticket exists and is in scope.
+
+        Every attachment entity (A4 slip, ticket document, leave settlement) is
+        keyed by its ticket id, so ticket visibility is the access rule — the
+        same ``scoped_employee_id`` pattern as ``GET /v1/tickets/{id}``, plus
+        company-scope for multi-tenant HR/manager callers.
+        """
+        ticket = session.get(TicketRow, str(entity_id))
+        if ticket is None or ticket.deleted_at is not None:
+            raise DomainError("not_found", "The ticket for this attachment was not found.")
+        scope = scoped_employee_id(session, claims)
+        if scope is not None and str(ticket.employee_id) != str(scope):
+            raise DomainError(
+                "forbidden", "You may only access attachments for your own tickets."
+            )
+        employee = session.get(EmployeeRow, ticket.employee_id)
+        if employee is not None and getattr(employee, "company_id", None):
+            enforce_company_scope(
+                session,
+                roles=claims.roles,
+                user_id=str(claims.subject),
+                company_id=str(employee.company_id),
+            )
 
     @app.post("/v1/attachments", status_code=201)
     async def upload_attachment(
@@ -5942,20 +9232,69 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         entity_id: UUID,
         file: Annotated[UploadFile, File()],
         session: Annotated[Session, Depends(database)],
-        _: Annotated[Claims, Depends(authorized("admin", "hr", "manager", "finance"))],
+        claims: Annotated[Claims, Depends(authorized("admin", "hr", "manager", "finance"))],
     ) -> dict[str, Any]:
+        kind = (entity_type or "").strip().lower()
+        if kind not in UPLOADABLE_ATTACHMENT_TYPES:
+            raise DomainError(
+                "invalid_entity_type",
+                "Upload Ticket document or Leave settlement only. "
+                "System A4 slips are created automatically on issue.",
+            )
         mime = (file.content_type or "").split(";")[0].strip().lower()
         if mime not in ALLOWED_ATTACHMENT_TYPES:
             raise DomainError("invalid_content_type", "Unsupported attachment type.")
+        _assert_attachment_entity_access(session, claims, entity_id)
         content = await file.read(config.max_attachment_bytes + 1)
         if not content or len(content) > config.max_attachment_bytes:
             raise DomainError(
                 "invalid_attachment_size", "Attachment is empty or exceeds the size limit."
             )
+        if not content.startswith(ATTACHMENT_SIGNATURES[mime]):
+            raise DomainError(
+                "invalid_content_type",
+                "The file content does not match its type. Upload a real PDF, JPG or PNG.",
+            )
         digest = hashlib.sha256(content).hexdigest()
+        # Same file re-picked on edit → keep one active row (no duplicate attach).
+        existing = _active_attachment_by_hash(
+            session,
+            entity_id=str(entity_id),
+            entity_type=kind,
+            digest=digest,
+        )
+        if existing is not None:
+            superseded = _supersede_active_attachments(
+                session,
+                entity_id=str(entity_id),
+                entity_type=kind,
+                keep_id=str(existing.id),
+            )
+            return {
+                **_row(
+                    existing,
+                    "id",
+                    "entity_type",
+                    "entity_id",
+                    "original_name",
+                    "content_type",
+                    "size_bytes",
+                    "sha256",
+                    "scan_status",
+                ),
+                "stored_in_mssql": bool(existing.content),
+                "storage_key": existing.storage_key,
+                "superseded": superseded,
+                "reused": True,
+            }
+
         storage_key = _write_attachment_blob(attachment_root, digest, content)
+        # Different file: soft-delete prior active rows of this type, then insert one.
+        superseded = _supersede_active_attachments(
+            session, entity_id=str(entity_id), entity_type=kind
+        )
         item = AttachmentRow(
-            entity_type=entity_type[:50],
+            entity_type=kind[:50],
             entity_id=str(entity_id),
             original_name=Path(file.filename or "attachment").name[:255],
             content_type=mime[:100],
@@ -5965,15 +9304,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             content=content,
             scan_status="pending",
         )
+        # Savepoint: never session.rollback() (that would revive soft-deleted priors).
         try:
-            session.add(item)
-            session.flush()
-        except IntegrityError as exc:
-            session.rollback()
-            item.storage_key = _unique_attachment_storage_key(digest)
-            session.add(item)
-            try:
+            with session.begin_nested():
+                session.add(item)
                 session.flush()
+        except IntegrityError:
+            item.storage_key = _write_attachment_blob(attachment_root, digest, content)
+            try:
+                with session.begin_nested():
+                    session.add(item)
+                    session.flush()
             except IntegrityError as exc2:
                 raise DomainError(
                     "duplicate_or_invalid_reference",
@@ -5993,24 +9334,47 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ),
             "stored_in_mssql": bool(item.content),
             "storage_key": item.storage_key,
+            "superseded": superseded,
+            "reused": False,
         }
 
     @app.get("/v1/attachments")
     def list_attachments(
         session: Annotated[Session, Depends(database)],
-        _: Annotated[Claims, Depends(authorized("admin", "hr", "manager", "finance", "auditor"))],
+        claims: Annotated[Claims, Depends(authorized("admin", "hr", "manager", "finance", "auditor"))],
         entity_id: Annotated[UUID, Query()],
         entity_type: Annotated[str | None, Query(max_length=50)] = None,
     ) -> list[dict[str, Any]]:
         """List MSSQL attachments for an entity (ticket receipt, leave settlement, A4 PDF)."""
-        query = select(AttachmentRow).where(
-            AttachmentRow.entity_id == str(entity_id),
-            AttachmentRow.deleted_at.is_(None),
+        _assert_attachment_entity_access(session, claims, entity_id)
+        # Writers heal historical stacks (A4 used to append on every edit WA) — one active per type.
+        # Auditors only see the collapsed view without mutating.
+        active = list(
+            session.scalars(
+                select(AttachmentRow)
+                .where(
+                    AttachmentRow.entity_id == str(entity_id),
+                    AttachmentRow.deleted_at.is_(None),
+                )
+                .order_by(AttachmentRow.created_at.desc(), AttachmentRow.id.desc())
+            )
         )
-        if entity_type:
-            query = query.where(AttachmentRow.entity_type == entity_type[:50])
-        rows = list(
-            session.scalars(query.order_by(AttachmentRow.created_at.desc(), AttachmentRow.id))
+        keep_types: set[str] = set()
+        can_heal = bool({"admin", "hr", "manager", "finance"} & set(claims.roles or ()))
+        now = datetime.now(UTC)
+        collapsed: list[AttachmentRow] = []
+        for row in active:
+            if row.entity_type in keep_types:
+                if can_heal:
+                    row.deleted_at = now
+                    row.version = int(row.version or 1) + 1
+                continue
+            keep_types.add(row.entity_type)
+            collapsed.append(row)
+        rows = (
+            [r for r in collapsed if r.entity_type == entity_type[:50]]
+            if entity_type
+            else collapsed
         )
         return [
             {
@@ -6036,11 +9400,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def get_attachment_meta(
         attachment_id: UUID,
         session: Annotated[Session, Depends(database)],
-        _: Annotated[Claims, Depends(authorized("admin", "hr", "manager", "finance", "auditor"))],
+        claims: Annotated[Claims, Depends(authorized("admin", "hr", "manager", "finance", "auditor"))],
     ) -> dict[str, Any]:
         item = session.get(AttachmentRow, str(attachment_id))
         if item is None or item.deleted_at is not None:
             raise DomainError("not_found", "Attachment not found.")
+        _assert_attachment_entity_access(session, claims, item.entity_id)
         return {
             **_row(
                 item,
@@ -6061,20 +9426,52 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def download_attachment_content(
         attachment_id: UUID,
         session: Annotated[Session, Depends(database)],
-        _: Annotated[Claims, Depends(authorized("admin", "hr", "manager", "finance", "auditor"))],
+        claims: Annotated[Claims, Depends(authorized("admin", "hr", "manager", "finance", "auditor"))],
     ) -> Response:
         item = session.get(AttachmentRow, str(attachment_id))
         if item is None or item.deleted_at is not None:
             raise DomainError("not_found", "Attachment not found.")
-        payload = item.content
-        if not payload:
-            payload = _resolve_attachment_disk_bytes(item, attachment_root)
+        _assert_attachment_entity_access(session, claims, item.entity_id)
+        payload = _attachment_payload_bytes(item, attachment_root)
         if not payload:
             raise DomainError("not_found", "Attachment bytes are missing from MSSQL and disk.")
+        media = sniff_content_type(payload, item.content_type)
+        safe_name = (
+            Path(str(item.original_name or "attachment")).name.replace('"', "")
+            .replace("\r", "")
+            .replace("\n", "")
+            or "attachment"
+        )
         headers = {
-            "Content-Disposition": f'attachment; filename="{item.original_name}"',
+            "Content-Disposition": f'inline; filename="{safe_name}"',
+            "X-Content-Type-Options": "nosniff",
         }
-        return Response(content=payload, media_type=item.content_type or "application/octet-stream", headers=headers)
+        return Response(content=payload, media_type=media, headers=headers)
+
+    @app.delete("/v1/attachments/{attachment_id}", status_code=204)
+    def delete_attachment(
+        attachment_id: UUID,
+        session: Annotated[Session, Depends(database)],
+        claims: Annotated[Claims, Depends(authorized("admin", "hr", "manager", "finance"))],
+    ) -> Response:
+        """Remove a wrongly uploaded document (soft delete; bytes stay for audit).
+
+        Auth matches POST /attachments so anyone who can upload a Ticket/Leave
+        file can remove a bad upload. System A4 slips stay protected.
+        """
+        item = session.get(AttachmentRow, str(attachment_id))
+        if item is None or item.deleted_at is not None:
+            raise DomainError("not_found", "Attachment not found.")
+        if item.entity_type not in REMOVABLE_ATTACHMENT_TYPES:
+            raise DomainError(
+                "attachment_protected",
+                "System-generated documents (A4 allocation slip) cannot be removed.",
+            )
+        _assert_attachment_entity_access(session, claims, item.entity_id)
+        item.deleted_at = datetime.now(UTC)
+        item.version = int(item.version or 1) + 1
+        item.updated_by = str(claims.subject) if claims.subject else claims.username
+        return Response(status_code=204)
 
     @app.get("/v1/ess/dashboard")
     def ess_dashboard(
@@ -6150,6 +9547,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "active_loans": loans,
             "opening_balance_amount": str(opening.opening_amount if opening else Decimal("0")),
             "opening_balance_days": str(opening.opening_days if opening else Decimal("0")),
+            **_ess_balance(session, target),
+        }
+
+    def _ess_balance(session: Session, employee_id: UUID) -> dict[str, Any]:
+        """Today's available balance from the same builder as allocation preview."""
+        try:
+            entitlement = AllocationQueryHandler().handle(
+                build_allocation_query(session, employee_id=employee_id, as_of_date=date.today())
+            ).entitlement
+        except (DomainError, ValidationError):
+            return {}
+        return {
+            "entitlement_method": entitlement.entitlement_method,
+            "available_days": _decimal_text(entitlement.total_entitlement_days),
+            "available_amount": _decimal_text(entitlement.final_entitlement_amount),
         }
 
     @app.get("/v1/report-templates")
@@ -6321,21 +9733,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         scope = scoped_employee_id(session, claims)
         if scope is not None:
             query = query.where(EssRequestRow.employee_id == scope)
-        return [
-            _row(
-                item,
-                "id",
-                "employee_id",
-                "request_type",
-                "travel_date",
-                "origin_code",
-                "destination_code",
-                "status",
-                "notes",
-                "version",
-            )
-            for item in session.scalars(query.order_by(EssRequestRow.created_at.desc()))
-        ]
+        return _ess_request_rows(
+            session, list(session.scalars(query.order_by(EssRequestRow.created_at.desc())))
+        )
+
+    @app.get("/v1/ess/requests/{request_id}")
+    def ess_request_detail(
+        request_id: UUID,
+        session: Annotated[Session, Depends(database)],
+        claims: Annotated[Claims, Depends(authenticated)],
+    ) -> dict[str, Any]:
+        item = session.get(EssRequestRow, str(request_id))
+        if item is None or item.deleted_at is not None:
+            raise DomainError("not_found", "ESS request not found.")
+        scope = scoped_employee_id(session, claims)
+        if scope is not None and scope != item.employee_id:
+            raise DomainError("forbidden", "Employees may view only their own requests.")
+        return _ess_request_rows(session, [item])[0]
 
     @app.post("/v1/ess/requests", status_code=201)
     def create_ess_request(
@@ -6343,39 +9757,38 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         session: Annotated[Session, Depends(database)],
         claims: Annotated[Claims, Depends(authenticated)],
     ) -> dict[str, Any]:
-        scope = scoped_employee_id(session, claims)
+        scope = ess_change_scope(session, claims)
         if scope is not None and scope != payload.employee_id:
             raise DomainError("forbidden", "Employees may submit only their own requests.")
         if payload.origin_code.upper() == payload.destination_code.upper():
             raise DomainError("invalid_route", "Origin and destination must differ.")
         _require_active_employee(session, payload.employee_id)
-        values = payload.model_dump(exclude={"origin_code", "destination_code"})
+        _assert_no_ess_overlap(
+            session, payload.employee_id, payload.leave_start_date, payload.leave_end_date
+        )
+        values = payload.model_dump(
+            exclude={"origin_code", "destination_code", "return_date", "notify_whatsapp", "notes"}
+        )
         item = EssRequestRow(
             **values,
+            notes=_ess_typed_notes(payload.notes),
             origin_code=payload.origin_code.upper(),
             destination_code=payload.destination_code.upper(),
+            return_date=payload.return_date if payload.trip_type == "ROUND_TRIP" else None,
         )
         session.add(item)
         session.flush()
-        return _row(
-            item,
-            "id",
-            "employee_id",
-            "request_type",
-            "travel_date",
-            "origin_code",
-            "destination_code",
-            "status",
-            "notes",
-            "version",
-        )
+        body = _ess_request_rows(session, [item])[0]
+        if payload.notify_whatsapp:
+            body["whatsapp"] = _notify_ess_whatsapp(session, item, "submitted")
+        return body
 
     @app.patch("/v1/ess/requests/{request_id}/status")
     def change_ess_status(
         request_id: UUID,
-        payload: StatusChange,
+        payload: EssStatusChange,
         session: Annotated[Session, Depends(database)],
-        _: Annotated[Claims, Depends(authorized("admin", "hr", "manager"))],
+        claims: Annotated[Claims, Depends(authorized("admin", "hr", "manager"))],
         if_match: Annotated[int, Header(alias="If-Match")],
     ) -> dict[str, Any]:
         item = session.get(EssRequestRow, str(request_id))
@@ -6383,17 +9796,166 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise DomainError("not_found", "ESS request not found.")
         if item.version != if_match:
             raise DomainError("stale_version", "The request was modified by another user.")
+        travel = item.request_type in {"airfare", "ticket"}
+        if item.status == "approved" and payload.status == "paid" and travel:
+            raise DomainError(
+                "allocation_required",
+                "Allocate the ticket in Airfare Allocation first. The request is marked "
+                "paid automatically when its ticket is paid.",
+            )
         allowed = {
             "submitted": {"approved", "rejected"},
-            "approved": {"paid"},
+            "approved": {"rejected"} if travel else {"paid", "rejected"},
+            "allocated": set(),
             "rejected": set(),
             "paid": set(),
         }
         if payload.status not in allowed.get(item.status, set()):
             raise DomainError("invalid_transition", "The requested status transition is invalid.")
+        if payload.status in {"approved", "rejected", "paid"}:
+            forbid_self_approval(
+                session,
+                actor_user_id=claims.subject,
+                subject_employee_id=item.employee_id,
+                action=payload.status,
+            )
+        reason = _ess_one_line(payload.reason)
+        decided = (
+            f"{payload.status.title()} by {claims.username or 'HR'} "
+            f"on {_ess_dmy(datetime.now(UTC).date())}" + (f": {reason}" if reason else "")
+        )
+        _ess_claim_version(session, item, if_match)
+        _ess_append_note(item, decided)
         item.status = payload.status
-        item.version += 1
-        return _row(item, "id", "status", "version")
+        # On ESS airfare/ticket approve: write tt_absence immediately so attendance
+        # shows On Leave (do not wait until Mark paid / ticket allocation).
+        if (
+            payload.status == "approved"
+            and item.request_type in {"airfare", "ticket"}
+            and item.leave_start_date is not None
+            and item.leave_end_date is not None
+        ):
+            emp = session.get(EmployeeRow, item.employee_id)
+            if emp is not None and emp.company_id:
+                from airfare_management.application.tt_workplace import apply_leave_to_attendance
+
+                apply_leave_to_attendance(
+                    session,
+                    company_id=str(emp.company_id),
+                    employee_id=str(item.employee_id),
+                    date_from=item.leave_start_date,
+                    date_to=item.leave_end_date,
+                    absence_type="airfare_leave",
+                    note=f"ESS {item.request_type} {item.id}",
+                    actor=claims.username or str(claims.subject),
+                )
+        body = _ess_request_rows(session, [item])[0]
+        if payload.notify_whatsapp:
+            body["whatsapp"] = _notify_ess_whatsapp(session, item, payload.status, reason=reason)
+        return body
+
+    @app.post("/v1/ess/requests/{request_id}/whatsapp-notify")
+    def resend_ess_whatsapp(
+        request_id: UUID,
+        session: Annotated[Session, Depends(database)],
+        _: Annotated[Claims, Depends(authorized("admin", "hr", "manager"))],
+    ) -> dict[str, Any]:
+        """Resend the notice for the current step (approver while submitted, else employee)."""
+        item = session.get(EssRequestRow, str(request_id))
+        if item is None or item.deleted_at is not None:
+            raise DomainError("not_found", "ESS request not found.")
+        ticket = session.get(TicketRow, item.ticket_id) if item.ticket_id else None
+        return _notify_ess_whatsapp(session, item, item.status, ticket=ticket)
+
+    @app.put("/v1/ess/requests/{request_id}")
+    def update_ess_request(
+        request_id: UUID,
+        payload: EssRequestUpdate,
+        session: Annotated[Session, Depends(database)],
+        claims: Annotated[Claims, Depends(authenticated)],
+        if_match: Annotated[int, Header(alias="If-Match")],
+    ) -> dict[str, Any]:
+        """Edit while pending; editing an approved request sends it back for approval."""
+        item = session.get(EssRequestRow, str(request_id))
+        if item is None or item.deleted_at is not None:
+            raise DomainError("not_found", "ESS request not found.")
+        scope = ess_change_scope(session, claims)
+        if scope is not None and scope != item.employee_id:
+            raise DomainError("forbidden", "Employees may edit only their own requests.")
+        if item.version != if_match:
+            raise DomainError("stale_version", "The request was modified by another user.")
+        if payload.employee_id != item.employee_id:
+            raise DomainError(
+                "ess_employee_locked",
+                "The employee cannot be changed. Delete this request and create a new one.",
+            )
+        notes_only = bool(item.ticket_id) or item.status not in {"submitted", "approved"}
+        if scope is not None and item.status != "submitted":
+            raise DomainError(
+                "forbidden", "After a decision only HR can change this request. Ask HR."
+            )
+        if payload.origin_code.upper() == payload.destination_code.upper():
+            raise DomainError("invalid_route", "Origin and destination must differ.")
+        new = {
+            "request_type": payload.request_type,
+            "trip_type": payload.trip_type,
+            "leave_start_date": payload.leave_start_date,
+            "leave_end_date": payload.leave_end_date,
+            "travel_date": payload.travel_date,
+            "return_date": payload.return_date if payload.trip_type == "ROUND_TRIP" else None,
+            "origin_code": payload.origin_code.upper(),
+            "destination_code": payload.destination_code.upper(),
+        }
+        changes = _ess_change_summary(item, new)
+        if notes_only and changes:
+            raise DomainError(
+                "ess_locked",
+                (
+                    "Paid requests are closed: only the notes can be changed."
+                    if item.status == "paid"
+                    else "Rejected requests: only the notes can be changed. Create a new request "
+                    "for new dates."
+                    if item.status == "rejected"
+                    else "A ticket is already issued. Change the travel details on the ticket in "
+                    "Airfare Allocation; only the notes can be changed here."
+                ),
+            )
+        typed, history = _ess_split_notes(item.notes)
+        new_typed = _ess_typed_notes(payload.notes)
+        if not changes and new_typed == typed:
+            body = _ess_request_rows(session, [item])[0]
+            return {**body, "changed": False, "reapproval_required": False}
+        if changes:
+            _assert_no_ess_overlap(
+                session,
+                item.employee_id,
+                payload.leave_start_date,
+                payload.leave_end_date,
+                exclude_id=item.id,
+            )
+        was_approved = item.status == "approved" and bool(changes)
+        _ess_claim_version(session, item, if_match)
+        for key, value in new.items():
+            setattr(item, key, value)
+        item.notes = "\n".join(part for part in [new_typed, *history] if part)
+        stamp = f"by {claims.username or 'HR'} on {_ess_dmy(datetime.now(UTC).date())}"
+        if not changes:
+            _ess_append_note(item, f"Notes edited {stamp}.")
+        elif was_approved:
+            item.status = "submitted"
+            _ess_append_note(item, f"Edited after approval {stamp}, sent back for approval ({changes}).")
+        else:
+            _ess_append_note(item, f"Edited {stamp} ({changes}).")
+        body = _ess_request_rows(session, [item])[0]
+        body["changed"] = True
+        body["reapproval_required"] = was_approved
+        if changes and payload.notify_whatsapp:
+            body["whatsapp"] = _notify_ess_whatsapp(session, item, "updated", changes=changes)
+            if scope is None:
+                body["whatsapp_employee"] = _notify_ess_whatsapp(
+                    session, item, "employee_updated", changes=changes
+                )
+        return body
 
     @app.delete("/v1/ess/requests/{request_id}", status_code=204)
     def delete_ess_request(
@@ -6401,17 +9963,55 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         session: Annotated[Session, Depends(database)],
         claims: Annotated[Claims, Depends(authenticated)],
         if_match: Annotated[int, Header(alias="If-Match")],
+        reason: Annotated[str, Query(max_length=500)] = "",
+        notify_whatsapp: bool = True,
     ) -> Response:
+        """Soft delete (row kept for audit). Approved requests need a reason."""
         item = session.get(EssRequestRow, str(request_id))
         if item is None or item.deleted_at is not None:
             raise DomainError("not_found", "ESS request not found.")
-        scope = scoped_employee_id(session, claims)
+        scope = ess_change_scope(session, claims)
         if scope is not None and scope != item.employee_id:
             raise DomainError("forbidden", "Employees may delete only their own requests.")
         if item.version != if_match:
             raise DomainError("stale_version", "The request was modified by another user.")
+        if scope is not None and item.status != "submitted":
+            raise DomainError(
+                "forbidden", "Only HR can delete a request after it has been decided."
+            )
+        reason = _ess_one_line(reason)
+        if item.status == "paid":
+            if not claims.roles.intersection({"admin", "SYSTEM_ADMIN"}):
+                raise DomainError(
+                    "ess_locked",
+                    "Paid requests are closed. Only a System Admin can delete one, with a reason.",
+                )
+            if not reason:
+                raise DomainError(
+                    "reason_required", "Give a reason when deleting a paid request."
+                )
+        elif item.ticket_id:
+            raise DomainError(
+                "ess_has_ticket",
+                "A ticket is already issued. Delete the ticket in Airfare Allocation first; "
+                "that sends this request back to Approved.",
+            )
+        if item.status == "approved" and not reason:
+            raise DomainError(
+                "reason_required", "Give a reason when deleting an approved request."
+            )
+        _ess_claim_version(session, item, if_match)
+        _ess_append_note(
+            item,
+            f"Deleted by {claims.username or 'HR'} on {_ess_dmy(datetime.now(UTC).date())}"
+            + (f": {reason}" if reason else "")
+            + (" (was paid; the ticket and finance records are unchanged)" if item.status == "paid" else ""),
+        )
+        if notify_whatsapp and item.status in {"submitted", "approved"}:
+            _notify_ess_whatsapp(session, item, "withdrawn", reason=reason)
+            if scope is None:
+                _notify_ess_whatsapp(session, item, "cancelled", reason=reason)
         item.deleted_at = datetime.now(UTC)
-        item.version += 1
         return Response(status_code=204)
 
     @app.get("/v1/documents/templates")
@@ -6655,7 +10255,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/v1/hr-lifecycle/kinds")
     def hr_lifecycle_kinds(_: Annotated[Claims, Depends(authenticated)]) -> dict[str, Any]:
-        return {"kinds": list(LIFECYCLE_KINDS)}
+        return {
+            "kinds": list(LIFECYCLE_KINDS),
+            "form_kinds": list(HR_FORM_KINDS),
+            "titles": dict(KIND_TITLES),
+        }
 
     @app.get("/v1/hr-lifecycle/templates")
     def hr_lifecycle_templates(
@@ -6687,7 +10291,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def hr_lifecycle_forms(
         session: Annotated[Session, Depends(database)],
         _: Annotated[Claims, Depends(authenticated)],
-        kind: LifecycleKind | None = None,
+        kind: HrFormKind | None = None,
     ) -> dict[str, Any]:
         catalog = print_options_catalog()
         return {
@@ -7015,8 +10619,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """Merge & dedupe was removed from the product — always 404 (never 405)."""
         raise HTTPException(404, "Not found.")
 
-    @app.get("/{full_path:path}", include_in_schema=False)
-    def spa_fallback(full_path: str) -> Response:
+    @app.api_route("/{full_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
+    def spa_fallback(full_path: str, request: Request) -> Response:
         """Client-side routes resolve to the SPA; API paths still 404 normally."""
         from fastapi.responses import RedirectResponse
 
@@ -7031,6 +10635,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "openapi.json",
             "ready",
             "favicon.ico",
+            "mcp",
         }:
             raise HTTPException(404, "Not found.")
         cleaned = full_path.strip("/")
@@ -7038,10 +10643,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if cleaned == removed or cleaned.startswith(removed + "/"):
                 raise HTTPException(404, "Not found.")
         root_resolved = web_root.resolve()
+        if cleaned:
+            # Next.js client navigation fetches exported RSC payloads (index.txt,
+            # __next.*.txt); answering those with HTML forces a full page reload.
+            asset = (web_root / cleaned).resolve()
+            if asset.is_file() and asset.is_relative_to(root_resolved):
+                return FileResponse(asset, headers={"Cache-Control": "no-store"})
         if cleaned and not full_path.endswith("/") and "." not in cleaned.split("/")[-1]:
             candidate = (web_root / cleaned / "index.html").resolve()
             if candidate.is_file() and candidate.is_relative_to(root_resolved):
-                return RedirectResponse(url=f"/{cleaned}/", status_code=307)
+                query = request.url.query
+                return RedirectResponse(url=f"/{cleaned}/" + (f"?{query}" if query else ""), status_code=307)
         if cleaned:
             candidate = (web_root / cleaned / "index.html").resolve()
             if candidate.is_file() and candidate.is_relative_to(root_resolved):

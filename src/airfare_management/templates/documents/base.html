@@ -9,15 +9,16 @@
     Arabic cells: direction:ltr + text-align:right (xhtml2pdf-safe — no double reverse).
     Latin islands: .ltr-iso / dir=ltr (skipped by reshaper).
   */
+  /* ATLAS A4 — matches browser allocation-print-a4 (@page 12/14/16/14). */
   @page {
-    size: A4;
-    margin: 10mm 12mm 14mm 12mm;
+    size: A4 portrait;
+    margin: 12mm 14mm 16mm 14mm;
     @frame footer_frame {
       -pdf-frame-content: footer_content;
-      bottom: 5mm;
-      margin-left: 12mm;
-      margin-right: 12mm;
-      height: 9mm;
+      bottom: 4mm;
+      margin-left: 14mm;
+      margin-right: 14mm;
+      height: 12mm;
     }
   }
 
@@ -89,24 +90,38 @@
 
   .brand-accent {
     height: 2.5pt;
-    background-color: #2563eb;
+    background-color: #9ca3af;
     margin-bottom: 4pt;
   }
   .letterhead {
     margin-bottom: 4pt;
-    border-bottom: 1.2pt solid #1e3a5f;
+    border-bottom: 1pt solid #9ca3af;
     padding-bottom: 4pt;
   }
   .letterhead table { width: 100%; border-collapse: collapse; }
   .letterhead td { vertical-align: middle; padding: 0; }
+  .lh-logo { width: 72px; padding-right: 8px; vertical-align: middle; }
+  .lh-logo img {
+    width: auto;
+    height: auto;
+    max-width: 64px;
+    max-height: 52px;
+    object-fit: contain;
+    object-position: left center;
+    display: block;
+    /* Keep brand colors — do not let engines discard ink / invert */
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
   .company-name {
-    font-size: 12pt;
+    font-size: 14pt;
     font-weight: bold;
-    color: #1e3a5f;
+    color: #4b5563;
+    line-height: 1.1;
   }
   .company-tag {
-    font-size: 7.5pt;
-    color: #64748b;
+    font-size: 9pt;
+    color: #6b7280;
     margin-top: 1pt;
   }
 
@@ -146,7 +161,7 @@
     font-size: 9pt;
   }
   .meta-table .en-side { width: 55%; text-align: left; direction: ltr; font-size: 9pt; }
-  .meta-table .ar-side { width: 45%; font-size: 11pt; white-space: nowrap; }
+  .meta-table .ar-side { width: 45%; font-size: 11pt; white-space: normal; word-break: break-word; }
 
   .id-table .lbl { width: 18%; color: #475569; text-align: left; direction: ltr; font-size: 9pt; }
   .id-table .val { width: 32%; font-weight: bold; text-align: left; direction: ltr; font-size: 9pt; }
@@ -233,11 +248,16 @@
   <div class="letterhead">
     <table>
       <tr>
-        <td style="width: 100%; text-align: center;">
+        <td class="lh-logo">
           {% if logo_src %}
-          <img src="{{ logo_src }}" width="56" height="56" />
-          {% else %}
-          <div class="company-name">{{ company.name }}</div>
+          <img src="{{ logo_src }}" alt="{{ company.name or 'Company' }} logo" />
+          {% endif %}
+        </td>
+        <td>
+          <div class="company-name">{{ company.brand_primary or company.name }}</div>
+          {% if company.brand_secondary %}
+          <div class="company-tag">{{ company.brand_secondary }}</div>
+          {% elif not logo_src %}
           <div class="company-tag">Confidential · Human Resources</div>
           {% endif %}
         </td>
@@ -249,9 +269,23 @@
 
   <div id="footer_content" class="doc-footer">
     {% block footer_content %}
-    <div style="border-top: 0.5pt solid #cbd5e1; padding-top: 2pt; font-size: 7pt; color: #94a3b8; text-align: center;">
-      <span dir="ltr" class="ltr-iso">{{ company.name }}{% if company.cr_no %} · CR {{ company.cr_no }}{% endif %}{% if company.address %} · {{ company.address }}{% endif %} · {{ doc.title }} · {{ doc.voucher_no }}</span>
-      · Page <pdf:pagenumber /> of <pdf:pagecount />
+    <div style="border-top: 0.5pt solid #cbd5e1; padding-top: 2pt; font-size: 7pt; color: #6b7280; text-align: center; line-height: 1.35;">
+      <div dir="ltr" class="ltr-iso">
+        {% if company.address %}Address: {{ company.address }}{% endif %}
+        {% if company.address and company.cr_no %} | {% endif %}
+        {% if company.cr_no %}CR: {{ company.cr_no }}{% endif %}
+      </div>
+      <div dir="ltr" class="ltr-iso">
+        {% if company.po_box %}P.O.Box: {{ company.po_box }}{% endif %}
+        {% if company.po_box and (company.phone or company.email) %} | {% endif %}
+        {% if company.phone %}Showroom: {{ company.phone }}{% endif %}
+        {% if company.phone and company.email %} | {% endif %}
+        {% if company.email %}Email: {{ company.email }}{% endif %}
+        {% if not company.po_box and not company.phone and not company.email %}
+          {{ company.name }} · {{ doc.title }} · {{ doc.voucher_no }}
+          · Page <pdf:pagenumber /> of <pdf:pagecount />
+        {% endif %}
+      </div>
     </div>
     {% endblock %}
   </div>

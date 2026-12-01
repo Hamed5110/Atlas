@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+import weakref
 from datetime import UTC, date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
@@ -20,19 +22,32 @@ def _q2(value: Decimal) -> Decimal:
     return value.quantize(TWOPLACES, rounding=ROUND_HALF_UP)
 
 
+# Reflected once per engine: per-call reflection ran catalog queries on a second pooled
+# connection for every request and could block behind startup DDL.
+_REFLECTED: weakref.WeakKeyDictionary[Engine, dict[str, Table]] = weakref.WeakKeyDictionary()
+_REFLECT_LOCK = threading.Lock()
+
+
 def _table(session: Session, name: str) -> Table:
     bind = session.get_bind()
     if bind is None:
         raise DomainError("database_unavailable", "No database bind.")
     engine: Engine = bind if isinstance(bind, Engine) else bind.engine  # type: ignore[assignment]
-    return Table(name, MetaData(), autoload_with=engine)
+    with _REFLECT_LOCK:
+        tables = _REFLECTED.setdefault(engine, {})
+        cached = tables.get(name)
+    if cached is not None:
+        return cached
+    table = Table(name, MetaData(), autoload_with=session.connection())
+    with _REFLECT_LOCK:
+        return tables.setdefault(name, table)
 
 
 def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def list_types(session: Session, company_id: UUID | None = None) -> list[dict[str, Any]]:
+def list_types(session: Session, company_id: str | None = None) -> list[dict[str, Any]]:
     t = _table(session, "entitlement_types")
     stmt = select(t).where(t.c.deleted_at.is_(None), t.c.is_current == True)  # noqa: E712
     if company_id:
@@ -40,7 +55,7 @@ def list_types(session: Session, company_id: UUID | None = None) -> list[dict[st
     return [dict(r._mapping) for r in session.execute(stmt)]
 
 
-def list_rules(session: Session, company_id: UUID | None = None) -> list[dict[str, Any]]:
+def list_rules(session: Session, company_id: str | None = None) -> list[dict[str, Any]]:
     t = _table(session, "entitlement_rules")
     stmt = select(t).where(t.c.deleted_at.is_(None), t.c.is_current == True)  # noqa: E712
     if company_id:
@@ -119,7 +134,7 @@ def soft_delete_rule(session: Session, rule_id: str, *, actor: str) -> None:
         raise DomainError("not_found", "Entitlement rule not found.")
 
 
-def ensure_default_type(session: Session, company_id: UUID, *, actor: str) -> str:
+def ensure_default_type(session: Session, company_id: str, *, actor: str) -> str:
     types = list_types(session, company_id)
     for item in types:
         if str(item.get("code", "")).upper() == "AIRFARE":
@@ -153,7 +168,7 @@ def ensure_default_type(session: Session, company_id: UUID, *, actor: str) -> st
 def get_account(
     session: Session,
     *,
-    company_id: UUID,
+    company_id: str,
     employee_id: UUID,
     fiscal_year: int,
     entitlement_type_id: str,
@@ -181,7 +196,7 @@ def list_transactions(session: Session, account_id: str) -> list[dict[str, Any]]
 
 
 def reconcile(
-    session: Session, *, company_id: UUID, fiscal_year: int, entitlement_type_id: str
+    session: Session, *, company_id: str, fiscal_year: int, entitlement_type_id: str
 ) -> dict[str, Any]:
     accounts = _table(session, "entitlement_accounts")
     employees = _table(session, "employees")
@@ -242,7 +257,7 @@ def reconcile(
 def _resolve_annual_amount(
     session: Session,
     *,
-    company_id: UUID,
+    company_id: str,
     employee_id: str,
     entitlement_type_id: str,
     as_of: date,
@@ -303,7 +318,7 @@ def _resolve_annual_amount(
 def accrue_annual_python(
     session: Session,
     *,
-    company_id: UUID,
+    company_id: str,
     fiscal_year: int,
     entitlement_type_id: str,
     run_by: str,
@@ -420,7 +435,7 @@ def accrue_annual_python(
 def try_mssql_accrue(
     session: Session,
     *,
-    company_id: UUID,
+    company_id: str,
     fiscal_year: int,
     entitlement_type_id: str,
     run_by: str,
@@ -466,7 +481,7 @@ def try_mssql_accrue(
 def period_end_python(
     session: Session,
     *,
-    company_id: UUID,
+    company_id: str,
     fiscal_year: int,
     entitlement_type_id: str,
     run_by: str,
@@ -609,7 +624,7 @@ def period_end_python(
 def export_payroll(
     session: Session,
     *,
-    company_id: UUID,
+    company_id: str,
     fiscal_year: int,
     payroll_run_id: str,
     run_by: str,

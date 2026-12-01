@@ -24,6 +24,9 @@ from sqlalchemy.orm import Session
 from airfare_management.application.documents import (
     DocumentParamsError,
     FONTS_DIR,  # noqa: F401 — kept for PDF font path parity
+    KIND_CONTRACT,
+    KIND_OFFER,
+    TEMPLATES as DOCUMENT_TEMPLATES,
     TEMPLATES_ROOT,
     _company_profile,
     _load_employee,
@@ -74,6 +77,9 @@ LIFECYCLE_KINDS = (
     KIND_MISTAKE_FINE,
 )
 
+# Form Builder covers lifecycle letters + Offer Letter / Contracts (Document Studio).
+HR_FORM_KINDS = LIFECYCLE_KINDS + (KIND_OFFER, KIND_CONTRACT)
+
 VOUCHER_PREFIX = {
     KIND_WARNING: "WRN",
     KIND_INCREMENT: "INC",
@@ -82,6 +88,8 @@ VOUCHER_PREFIX = {
     KIND_DISCIPLINARY: "DIS",
     KIND_PROMOTION: "PRM",
     KIND_MISTAKE_FINE: "MIF",
+    KIND_OFFER: "OFL",
+    KIND_CONTRACT: "CO",
 }
 
 KIND_TITLES = {
@@ -92,6 +100,8 @@ KIND_TITLES = {
     KIND_DISCIPLINARY: "Disciplinary Notice",
     KIND_PROMOTION: "Promotion Notice",
     KIND_MISTAKE_FINE: "Mistake with Fine Notice",
+    KIND_OFFER: "Offer Letter",
+    KIND_CONTRACT: "Contracts",
 }
 
 # Recovery options for Mistake with Fine (research: Bahrain Labour Law Art. 44 —
@@ -448,8 +458,9 @@ def print_options_catalog() -> dict[str, Any]:
             {"key": p["key"], "label": p["label"], "patch": p["patch"]} for p in PRINT_PRESETS
         ],
         "template_bound_by_kind": {
-            kind: sorted(_seeded_param_keys(kind)) for kind in LIFECYCLE_KINDS
+            kind: sorted(_seeded_param_keys(kind)) for kind in HR_FORM_KINDS
         },
+        "form_kinds": [{"key": k, "label": KIND_TITLES[k]} for k in HR_FORM_KINDS],
     }
 
 
@@ -616,10 +627,33 @@ def _field_key(raw: str) -> str:
     return key[:64]
 
 
+def _seed_param_lists(kind: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Required + optional params for a form kind (lifecycle file seeds or Document Studio)."""
+    if kind in (KIND_OFFER, KIND_CONTRACT):
+        req: list[str] = []
+        opt: list[str] = []
+        seen_req: set[str] = set()
+        seen_opt: set[str] = set()
+        for t in DOCUMENT_TEMPLATES:
+            if t.kind != kind:
+                continue
+            for name in t.required_params:
+                if name not in seen_req:
+                    seen_req.add(name)
+                    req.append(name)
+            for name in t.optional_params:
+                if name not in seen_req and name not in seen_opt:
+                    seen_opt.add(name)
+                    opt.append(name)
+        return tuple(req), tuple(opt)
+    tpl = next(t for t in SEEDED if t.kind == kind)
+    return tpl.required_params, tpl.optional_params
+
+
 def seed_default_form_definitions(session: Session) -> int:
-    """Idempotent seed of one form definition per lifecycle kind."""
+    """Idempotent seed of one form definition per HR form kind (lifecycle + offer/contract)."""
     created = 0
-    for kind in LIFECYCLE_KINDS:
+    for kind in HR_FORM_KINDS:
         existing = session.scalar(
             select(HrFormDefinitionRow).where(
                 HrFormDefinitionRow.kind == kind,
@@ -628,13 +662,13 @@ def seed_default_form_definitions(session: Session) -> int:
         )
         if existing is not None:
             continue
-        tpl = next(t for t in SEEDED if t.kind == kind)
+        required_params, optional_params = _seed_param_lists(kind)
         fields: list[dict[str, Any]] = []
         order = 0
-        for name in tpl.required_params:
+        for name in required_params:
             fields.append(_make_field(name, required=True, sort_order=order))
             order += 1
-        for name in tpl.optional_params:
+        for name in optional_params:
             fields.append(_make_field(name, required=False, sort_order=order))
             order += 1
         session.add(
@@ -659,10 +693,13 @@ def _make_field(key: str, *, required: bool, sort_order: int) -> dict[str, Any]:
         "incident_summary",
         "mistake_summary",
         "narration",
+        "narration_ar",
         "corrective_action",
         "reason",
         "conduct_remark",
         "special_terms",
+        "additional_details",
+        "additional_details_ar",
     }:
         ftype = "textarea"
     if key in {
@@ -676,6 +713,17 @@ def _make_field(key: str, *, required: bool, sort_order: int) -> dict[str, Any]:
         "fine_amount",
         "tenure_months",
         "monthly_salary_reference",
+        "basic",
+        "hra",
+        "petrol_allowance",
+        "car_allowance",
+        "special_duty_allowance",
+        "probation_months",
+        "annual_leave_days",
+        "working_hours",
+        "notice_period_days",
+        "duration_months",
+        "traveling_airfare",
     }:
         ftype = "number"
     if key in {"warning_level", "recovery_method"}:
@@ -760,14 +808,14 @@ def create_form_definition(
     fields: list[dict[str, Any]] | None = None,
     actor: str | None = None,
 ) -> dict[str, Any]:
-    if kind not in LIFECYCLE_KINDS:
+    if kind not in HR_FORM_KINDS:
         raise DomainError("invalid_kind", f"Unsupported kind '{kind}'.")
     cleaned = [_normalize_field(f, idx) for idx, f in enumerate(fields or [])]
     _assert_unique_keys(cleaned)
     row = HrFormDefinitionRow(
         id=new_id(),
         kind=kind,
-        name=(name or KIND_TITLES[kind])[:200],
+        name=(name or KIND_TITLES.get(kind, kind))[:200],
         description=(description or "")[:1000],
         fields=cleaned,
         version=1,
@@ -1015,6 +1063,10 @@ def _seeded_param_keys(kind: str) -> set[str]:
         if t.kind == kind:
             keys.update(t.required_params)
             keys.update(t.optional_params)
+    for t in DOCUMENT_TEMPLATES:
+        if t.kind == kind:
+            keys.update(t.required_params)
+            keys.update(t.optional_params)
     # Always template-bound chrome / party keys
     keys.update(
         {
@@ -1026,6 +1078,9 @@ def _seeded_param_keys(kind: str) -> set[str]:
             "signatory_name",
             "signatory_title",
             "request_signature",
+            "nationality",
+            "joining_date",
+            "nature_of_employment",
         }
     )
     return keys

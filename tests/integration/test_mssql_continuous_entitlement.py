@@ -49,12 +49,24 @@ def test_mssql_continuous_joining_date_preview_and_period_end_gone() -> None:
     headers = {"Authorization": f"Bearer {token}"}
     employee_id: UUID | None = None
     code = f"CONT{uuid4().hex[:8]}"
+    groups = client.get("/v1/settings", headers=headers).json()["groups"]
+    saved_settings = {
+        s["key"]: s["value"]
+        for g in groups
+        for s in g["settings"]
+        if s["key"] in ("cycle_reset_basis", "entitlement_method")
+    }
 
     try:
         seeded = client.put(
             "/v1/settings",
             headers=headers,
-            json={"settings": {"cycle_reset_basis": "joining_date"}},
+            json={
+                "settings": {
+                    "cycle_reset_basis": "joining_date",
+                    "entitlement_method": "calendar",
+                }
+            },
         )
         assert seeded.status_code == 200, seeded.text
 
@@ -120,3 +132,5 @@ def test_mssql_continuous_joining_date_preview_and_period_end_gone() -> None:
                     },
                 )
                 assert deleted.status_code in {200, 204}, deleted.text
+        restored = client.put("/v1/settings", headers=headers, json={"settings": saved_settings})
+        assert restored.status_code == 200, restored.text

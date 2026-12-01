@@ -18,7 +18,11 @@ if str(HCM_ROOT / "src") not in sys.path:
 from airfare_management.config import get_settings
 from airfare_management.infrastructure.security import issue_access_token
 
-OUT = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(r"C:\Airfare_Allowance\tests\e2e\.auth.json")
+OUT = (
+    Path(sys.argv[1])
+    if len(sys.argv) > 1
+    else HCM_ROOT / "tests" / "e2e" / ".auth.json"
+)
 
 
 def main() -> int:

@@ -1,0 +1,31 @@
+# Runtime dependencies shipped by the Windows installer (installer/v3).
+# Server-only: no PySide6 desktop client, no dev/test/ml extras.
+# Regenerate the hashed lock after editing:
+#   uv pip compile requirements-runtime.txt --python-version 3.12 --python-platform x86_64-pc-windows-msvc --generate-hashes -o requirements-runtime.lock
+
+alembic==1.19.1
+bcrypt==5.0.0
+celery[redis]==5.6.3
+email-validator==2.3.0
+fastapi==0.141.1
+httpx==0.28.1
+mcp==2.3.0
+openpyxl==3.1.5
+prometheus-client==0.26.0
+pydantic==2.13.4
+pydantic-settings==2.15.0
+PyJWT==2.13.0
+pyodbc==5.3.0
+python-multipart==0.0.32
+redis==6.4.0
+reportlab==4.5.1
+SQLAlchemy==2.0.52
+structlog==26.1.0
+uvicorn[standard]==0.52.3
+
+# Document generation (HR letters, certificates, Arabic PDF rendering)
+Jinja2==3.1.6
+xhtml2pdf==0.2.17
+pymupdf==1.28.2
+arabic-reshaper==3.0.1
+python-bidi==0.6.11

@@ -2,9 +2,11 @@
 
 from datetime import date
 from decimal import Decimal
+from io import BytesIO
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+from openpyxl import load_workbook
 
 from airfare_management.api.main import DEFAULT_COMPANY_ID, create_app
 from airfare_management.config import Settings
@@ -164,5 +166,49 @@ def test_excel_round_trip_and_pdf_report() -> None:
         "Recovery Report",
         ("Employee", "Amount"),
         (("E200", Decimal("125.50")),),
+    )
+    assert pdf.startswith(b"%PDF")
+
+
+def test_export_workbook_status_colors_match_screen() -> None:
+    """One-way / leave status cells use Dashboard Badge tones in Excel."""
+    workbook_bytes = export_workbook(
+        "Travel Summary",
+        ("Employee", "One-way status", "Leave status"),
+        [
+            {
+                "Employee": "A",
+                "One-way status": "Cancellation",
+                "Leave status": "Overdue",
+            },
+            {
+                "Employee": "B",
+                "One-way status": "Return booked later",
+                "Leave status": "On leave",
+            },
+            {
+                "Employee": "C",
+                "One-way status": "",
+                "Leave status": "Employee cancel",
+            },
+        ],
+    )
+    sheet = load_workbook(BytesIO(workbook_bytes)).active
+    assert sheet is not None
+    cancel = sheet.cell(row=2, column=2)
+    assert cancel.fill.fgColor.rgb in {"00FFE5E3", "FFE5E3"}
+    later = sheet.cell(row=3, column=2)
+    assert later.fill.fgColor.rgb in {"00E0F2F7", "E0F2F7"}
+    overdue = sheet.cell(row=2, column=3)
+    assert overdue.fill.fgColor.rgb in {"00FFE5E3", "FFE5E3"}
+    on_leave = sheet.cell(row=3, column=3)
+    assert on_leave.fill.fgColor.rgb in {"00E0F2F7", "E0F2F7"}
+    # Dashboard cancelled = outline (neutral), not destructive red
+    emp_cancel = sheet.cell(row=4, column=3)
+    assert emp_cancel.fill.fgColor.rgb in {"00F7F8FA", "F7F8FA"}
+    pdf = build_pdf_report(
+        "Travel Summary",
+        ("Employee", "One-way status"),
+        (("A", "Cancellation"), ("B", "Return booked later")),
     )
     assert pdf.startswith(b"%PDF")

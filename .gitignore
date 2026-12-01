@@ -24,3 +24,20 @@ scripts/uvicorn-*.log
 logs/
 uvicorn-*.log*
 web/node_modules/
+
+# Local scratch / archives (never push)
+_archive/
+_quarantine/
+.tmp-*/
+tests/e2e/.auth.json
+
+.hotpatch-backup-*/
+tests/reports/ui_screenshots/
+docs/chat-handoff/**/transcript.jsonl
+docs/chat-handoff/**/segment_0{1,2,3,4}*.md
+
+
+web_dist_next/
+src/airfare_management/interface/web_dist_next/
+src/airfare_management/interface/web_dist/
+

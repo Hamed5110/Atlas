@@ -76,6 +76,11 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+def write_report_json(path: Path, report: RunReport) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(asdict(report), indent=2), encoding="utf-8")
+
+
 def path_key(absolute_path: str) -> str:
     norm = os.path.normcase(os.path.abspath(absolute_path)).replace("\\", "/")
     return hashlib.sha256(norm.encode("utf-8")).hexdigest()
@@ -224,6 +229,47 @@ def _path_matches_globs(rel: str, globs: list[str]) -> bool:
     return False
 
 
+def _never_touch(rel: str, never_globs: list[str]) -> bool:
+    """DATA SAFE: absolute refuse list (attachments, env, live UI, DB dumps)."""
+    if not never_globs:
+        return False
+    return _path_matches_globs(rel, never_globs) or _matches_any(Path(rel).name, never_globs)
+
+
+def _age_days(mtime_utc: str | None) -> float | None:
+    if not mtime_utc:
+        return None
+    try:
+        ts = datetime.fromisoformat(mtime_utc.replace("Z", "+00:00"))
+        return max(0.0, (utc_now() - ts).total_seconds() / 86400.0)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _passes_age_gate(
+    *,
+    kind: str,
+    name: str,
+    mtime_utc: str | None,
+    min_age_days: dict[str, float],
+    default_min_age: float,
+) -> bool:
+    """True = old enough to quarantine. New files stay (data-safe)."""
+    need = float(min_age_days.get(kind) or min_age_days.get(name) or default_min_age or 0)
+    if need <= 0:
+        return True
+    age = _age_days(mtime_utc)
+    if age is None:
+        return True  # unknown age → allow only exact junk names (still never_touch protected)
+    return age >= need
+
+
+def _is_junk_dir(name: str, junk_dirs: set[str], junk_dir_prefixes: list[str]) -> bool:
+    if name in junk_dirs:
+        return True
+    return any(name.startswith(pref) for pref in junk_dir_prefixes)
+
+
 def scan_root(root_cfg: dict[str, Any], config: dict[str, Any]) -> list[Candidate]:
     root = Path(root_cfg["path"]).resolve()
     role = str(root_cfg.get("role") or "workspace")
@@ -233,11 +279,15 @@ def scan_root(root_cfg: dict[str, Any], config: dict[str, Any]) -> list[Candidat
 
     junk_files = list(config.get("junk_file_globs") or [])
     junk_dirs = {str(x) for x in (config.get("junk_dir_names") or [])}
+    junk_dir_prefixes = list(config.get("junk_dir_prefixes") or [])
     junk_prefixes = list(config.get("junk_name_prefixes") or [])
     skip_dirs = {str(x) for x in (config.get("skip_dir_names") or [])}
     protected = {str(x).casefold() for x in (config.get("protected_names") or [])}
+    never_globs = list(config.get("never_touch_globs") or [])
     dataset_globs = list(config.get("dataset_globs") or [])
     tool_globs = list(config.get("tool_globs") or [])
+    min_age = {str(k): float(v) for k, v in (config.get("min_age_days") or {}).items()}
+    default_min_age = float(config.get("default_min_age_days") or 0)
     do_sanitize = bool(root_cfg.get("sanitize", True))
     do_datasets = bool(root_cfg.get("catalog_datasets", False))
     do_tools = bool(root_cfg.get("catalog_tools", False))
@@ -255,26 +305,45 @@ def scan_root(root_cfg: dict[str, Any], config: dict[str, Any]) -> list[Candidat
                 # Walk protected trees for catalog; never delete the protected root.
                 kept.append(d)
                 continue
-            # Junk directories: explicit names only (prefix match is files-only).
-            if do_sanitize and d in junk_dirs:
+            rel_dir = _rel_to(root, current / d)
+            if _never_touch(rel_dir, never_globs):
+                kept.append(d)
+                continue
+            # Junk directories: exact names + configured prefixes (e.g. .hotpatch-backup-).
+            if do_sanitize and _is_junk_dir(d, junk_dirs, junk_dir_prefixes):
                 abs_p = current / d
                 size, mtime = 0, None
+                newest: str | None = None
                 try:
                     for fp in abs_p.rglob("*"):
                         if fp.is_file():
-                            sz, _ = _file_meta(fp)
+                            sz, mt = _file_meta(fp)
                             size += sz
+                            if mt and (newest is None or mt > newest):
+                                newest = mt
+                    if newest is None:
+                        _, newest = _file_meta(abs_p)
+                    mtime = newest
                 except OSError as exc:
                     logger.debug("size walk failed %s: %s", abs_p, exc)
+                action = "delete"
+                if not _passes_age_gate(
+                    kind="junk_dir",
+                    name=d,
+                    mtime_utc=mtime,
+                    min_age_days=min_age,
+                    default_min_age=default_min_age,
+                ):
+                    action = "skip_too_new"
                 out.append(
                     Candidate(
                         absolute_path=str(abs_p),
-                        relative_path=_rel_to(root, abs_p),
+                        relative_path=rel_dir,
                         root_role=role,
                         kind="junk_dir",
                         size_bytes=size,
                         mtime_utc=mtime,
-                        action="delete",
+                        action=action,
                     )
                 )
                 continue  # do not descend
@@ -286,12 +355,24 @@ def scan_root(root_cfg: dict[str, Any], config: dict[str, Any]) -> list[Candidat
             rel = _rel_to(root, path)
             size, mtime = _file_meta(path)
 
+            if _never_touch(rel, never_globs):
+                continue
+
             if do_sanitize and (
                 _matches_any(name, junk_files)
                 or any(name.startswith(pref) for pref in junk_prefixes)
             ):
                 # top-level .tmp_*.pdf etc.
                 if name.casefold() not in protected:
+                    action = "delete"
+                    if not _passes_age_gate(
+                        kind="junk_file",
+                        name=name,
+                        mtime_utc=mtime,
+                        min_age_days=min_age,
+                        default_min_age=default_min_age,
+                    ):
+                        action = "skip_too_new"
                     out.append(
                         Candidate(
                             absolute_path=str(path),
@@ -300,7 +381,7 @@ def scan_root(root_cfg: dict[str, Any], config: dict[str, Any]) -> list[Candidat
                             kind="junk_file",
                             size_bytes=size,
                             mtime_utc=mtime,
-                            action="delete",
+                            action=action,
                         )
                     )
                     continue
@@ -330,6 +411,43 @@ def scan_root(root_cfg: dict[str, Any], config: dict[str, Any]) -> list[Candidat
                     )
                 )
 
+    return out
+
+
+def scan_stale_duplicates(config: dict[str, Any]) -> list[Candidate]:
+    """Wrong-path copies when the live path exists (e.g. root web_dist_next vs interface)."""
+    out: list[Candidate] = []
+    for row in config.get("stale_duplicates") or []:
+        stale = Path(str(row.get("path") or "")).resolve()
+        keep = Path(str(row.get("keep_if_exists") or "")).resolve()
+        if not stale.exists():
+            continue
+        if keep.exists() and stale != keep:
+            size = 0
+            mtime = None
+            try:
+                if stale.is_dir():
+                    for fp in stale.rglob("*"):
+                        if fp.is_file():
+                            sz, mt = _file_meta(fp)
+                            size += sz
+                            if mt and (mtime is None or mt > mtime):
+                                mtime = mt
+                else:
+                    size, mtime = _file_meta(stale)
+            except OSError:
+                pass
+            out.append(
+                Candidate(
+                    absolute_path=str(stale),
+                    relative_path=str(row.get("reason") or "stale_duplicate"),
+                    root_role=str(row.get("root_role") or "api_runtime"),
+                    kind="stale_duplicate",
+                    size_bytes=size,
+                    mtime_utc=mtime,
+                    action="delete",
+                )
+            )
     return out
 
 
@@ -662,13 +780,28 @@ def main(argv: list[str] | None = None) -> int:
             logger.exception(msg)
             report.errors.append(msg)
 
+    try:
+        stale = scan_stale_duplicates(config)
+        all_candidates.extend(stale)
+        report.files_scanned += len(stale)
+    except Exception as exc:  # noqa: BLE001
+        msg = f"stale_duplicate scan failed: {exc}"
+        logger.exception(msg)
+        report.errors.append(msg)
+
     junk = [c for c in all_candidates if c.action == "delete"]
+    skipped_new = [c for c in all_candidates if c.action == "skip_too_new"]
     datasets = [c for c in all_candidates if c.kind == "dataset"]
     tools = [c for c in all_candidates if c.kind == "tool"]
     report.junk_candidates = len(junk)
     report.sample_deletes = [c.relative_path for c in junk[:40]]
     report.sample_datasets = [c.relative_path for c in datasets[:30]]
     report.sample_tools = [c.relative_path for c in tools[:30]]
+    if skipped_new:
+        logger.info(
+            "Age gate kept %s candidate(s) (too new to quarantine)",
+            len(skipped_new),
+        )
 
     quarantine_root = Path(
         str(config.get("quarantine_root") or (Path(r"C:\Airfare_Allowance") / "unwanted"))
@@ -679,6 +812,10 @@ def main(argv: list[str] | None = None) -> int:
         for r in (config.get("roots") or [])
         if r.get("path")
     }
+    # Stale duplicates may sit outside role roots — map by absolute path parent.
+    for c in junk:
+        if c.root_role not in role_to_root:
+            role_to_root[c.root_role] = Path(c.absolute_path).resolve().parent
 
     logger.info(
         "Scan complete: junk=%s datasets=%s tools=%s mode=%s quarantine=%s",
@@ -702,7 +839,7 @@ def main(argv: list[str] | None = None) -> int:
         report.status = "refused"
         report.finished_at = utc_now().isoformat()
         if args.json_out:
-            args.json_out.write_text(json.dumps(asdict(report), indent=2), encoding="utf-8")
+            write_report_json(args.json_out, report)
         return 6
 
     # Quarantine junk into unwanted/ (keep for emergency) — never permanent delete.
@@ -770,7 +907,7 @@ def main(argv: list[str] | None = None) -> int:
             report.status = "error"
             report.finished_at = utc_now().isoformat()
             if args.json_out:
-                args.json_out.write_text(json.dumps(asdict(report), indent=2), encoding="utf-8")
+                write_report_json(args.json_out, report)
             return 7
 
     report.status = "ok" if not report.errors else ("ok_with_errors" if report.deleted or dry_run else "error")
@@ -787,7 +924,7 @@ def main(argv: list[str] | None = None) -> int:
             report.errors.append(f"execution_log: {exc}")
 
     if args.json_out:
-        args.json_out.write_text(json.dumps(asdict(report), indent=2), encoding="utf-8")
+        write_report_json(args.json_out, report)
         logger.info("Report written: %s", args.json_out)
 
     logger.info(

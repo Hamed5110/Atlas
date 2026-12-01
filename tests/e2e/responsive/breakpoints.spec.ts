@@ -11,9 +11,10 @@ for (const bp of breakpoints) {
   test(`shell adapts at ${bp.name}`, async ({ page }) => {
     await page.setViewportSize({ width: bp.width, height: bp.height });
     await page.goto("/");
-    await expect(page.locator(".shell")).toBeVisible();
+    await expect(page.getByTestId("app-shell")).toBeVisible();
     if (bp.width < 768) {
-      await expect(page.locator(".sidebar, nav").first()).toBeVisible();
+      // atlas-next collapses the sidebar behind a Menu button below the lg breakpoint.
+      await expect(page.getByTestId("nav-open")).toBeVisible();
     }
     await expect(page.locator("main, .main, #main-content").first()).toBeVisible();
   });

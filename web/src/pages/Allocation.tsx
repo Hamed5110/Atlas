@@ -68,8 +68,19 @@ const WORKFLOW: Record<string, Array<{ next: string; label: string; icon: typeof
     { next: "approved", label: "Approve", icon: CircleCheck, tone: "success" },
     { next: "rejected", label: "Reject", icon: XCircle, tone: "destructive" },
   ],
-  approved: [{ next: "paid", label: "Mark paid", icon: Banknote, tone: "default" }],
+  approved: [
+    { next: "paid", label: "Mark paid", icon: Banknote, tone: "default" },
+    { next: "rejected", label: "Reject", icon: XCircle, tone: "destructive" },
+  ],
   rejected: [{ next: "draft", label: "Re-open", icon: Clock, tone: "outline" }],
+};
+
+const TICKET_STATUS_LABEL: Record<string, string> = {
+  draft: "Draft",
+  submitted: "Waiting for approval",
+  approved: "Waiting for payment",
+  paid: "Paid",
+  rejected: "Rejected",
 };
 
 export function AllocationPage() {
@@ -129,20 +140,33 @@ export function AllocationPage() {
   });
 
   const transitionMutation = useMutation({
-    mutationFn: ({ ticket, next }: { ticket: Ticket; next: string }) =>
+    mutationFn: ({ ticket, next, reason }: { ticket: Ticket; next: string; reason?: string }) =>
       api(`/tickets/${ticket.id}/status`, {
         method: "PATCH",
-        body: { status: next },
+        body: { status: next, ...(reason ? { reason } : {}) },
         headers: { "If-Match": String(ticket.version) },
       }),
     onSuccess: (_data, vars) => {
-      toast.success(`Ticket ${vars.next}`);
+      toast.success(TICKET_STATUS_LABEL[vars.next] || `Ticket ${vars.next}`);
       queryClient.invalidateQueries({ queryKey: ["tickets"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     },
     onError: (err) =>
       toast.error("Workflow failed", err instanceof Error ? err.message : undefined),
   });
+
+  const runWorkflow = (ticket: Ticket, next: string) => {
+    if (next === "rejected") {
+      const reason = window.prompt("Rejection reason (required):")?.trim() || "";
+      if (reason.length < 3) {
+        toast.warning("Reason required", "Enter at least 3 characters to reject.");
+        return;
+      }
+      transitionMutation.mutate({ ticket, next, reason });
+      return;
+    }
+    transitionMutation.mutate({ ticket, next });
+  };
 
   const runPreview = (overrides: Record<string, unknown> = {}) => {
     if (!employeeId) return;
@@ -547,7 +571,9 @@ export function AllocationPage() {
                             </p>
                           </div>
                         </div>
-                        <Badge variant={statusTone(t.status) as never}>{titleCase(t.status)}</Badge>
+                        <Badge variant={statusTone(t.status) as never}>
+                          {TICKET_STATUS_LABEL[t.status] || titleCase(t.status)}
+                        </Badge>
                       </div>
                       <div className="mt-3 flex items-center gap-2 rounded-[var(--radius-sm)] bg-[var(--color-secondary)] px-3 py-2">
                         <span className="font-mono text-sm font-bold">{t.origin_code}</span>
@@ -579,7 +605,7 @@ export function AllocationPage() {
                               size="sm"
                               variant={tone as never}
                               disabled={transitionMutation.isPending}
-                              onClick={() => transitionMutation.mutate({ ticket: t, next })}
+                              onClick={() => runWorkflow(t, next)}
                             >
                               <Icon size={13} /> {label}
                             </Button>

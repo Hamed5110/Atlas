@@ -11,7 +11,7 @@ from sqlalchemy import create_engine, text
 
 from airfare_management.config import get_settings
 
-COMPANY_ID = "11111111-1111-1111-1111-111111111111"
+COMPANY_ID = "0001"
 
 # grade -> max payout (BHD) until EntitlementPolicy table exists
 GRADE_RATE = {"A": Decimal("350"), "B": Decimal("250"), "C": Decimal("180"), "D": Decimal("150"), "E": Decimal("120")}

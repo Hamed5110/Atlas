@@ -17,7 +17,7 @@ def _pdf_text(pdf: bytes) -> str:
 
 def test_render_allocation_print_pdf_uses_offer_letterhead(tmp_path: Path) -> None:
     company = CompanyRow(
-        id="11111111-1111-1111-1111-111111111111",
+        id="0001",
         code="DEFAULT",
         name="Atlas Aluminum",
         currency="BHD",

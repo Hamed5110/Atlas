@@ -1,0 +1,41 @@
+{
+  "mode": "mssql-integrity",
+  "checks": [
+    {
+      "name": "mssql_only",
+      "ok": true,
+      "detail": "127.0.0.1/HCM_Airfare_Management?driver=ODBC+Driver+18+for+SQL+Server&Encrypt=yes&TrustSer"
+    },
+    {
+      "name": "dialect",
+      "ok": true,
+      "detail": "mssql"
+    },
+    {
+      "name": "tables",
+      "ok": true,
+      "detail": "count=65"
+    },
+    {
+      "name": "db_name",
+      "ok": true,
+      "detail": "HCM_Airfare_Management"
+    },
+    {
+      "name": "fk_count",
+      "ok": true,
+      "detail": "fk=54"
+    },
+    {
+      "name": "orphans",
+      "ok": true,
+      "detail": "orphans={'employees.company': 0, 'tickets.employee': 0, 'loans.employee': 0, 'tt_days.employee': 0}"
+    },
+    {
+      "name": "fk_index_coverage",
+      "ok": true,
+      "detail": "missing=0"
+    }
+  ],
+  "verdict": "GREEN"
+}

@@ -1,0 +1,799 @@
+{
+  "attendance_report_columns": {
+    "symptoms": [
+      "Emp Department",
+      "emp_department",
+      "FORBIDDEN_COLUMNS",
+      "attendance_report_ok"
+    ],
+    "fix": "remove_emp_department_column",
+    "steps": [
+      "Use airfare_management.application.tt_attendance_report column contracts",
+      "Never emit Emp Department (duplicate of Department)",
+      "Re-run repair_attendance_report_contract + true-mode V&V"
+    ],
+    "auto_apply": false,
+    "sources": [
+      "operator late.xlsx feedback 2026-09-14",
+      "HCM attendance date-wise best practice (Odoo/PravahERP/Clockify)"
+    ],
+    "history": [
+      {
+        "at": "2026-09-14T13:10:17.956678+00:00",
+        "resolution": "contract_ok",
+        "worked": true,
+        "error": "attendance_report_ok"
+      },
+      {
+        "at": "2026-09-14T13:12:35.837256+00:00",
+        "resolution": "contract_ok",
+        "worked": true,
+        "error": "attendance_report_ok"
+      },
+      {
+        "at": "2026-09-14T13:15:57.289949+00:00",
+        "resolution": "contract_ok",
+        "worked": true,
+        "error": "attendance_report_ok"
+      },
+      {
+        "at": "2026-09-14T13:25:01.514582+00:00",
+        "resolution": "contract_ok",
+        "worked": true,
+        "error": "attendance_report_ok"
+      }
+    ],
+    "last_successful_fix": "contract_ok"
+  },
+  "evolution_disabled": {
+    "symptoms": [
+      "evolution_disabled",
+      "Evolution disabled"
+    ],
+    "fix": "enable_evolution_settings",
+    "steps": [
+      "Set AIRFARE_EVOLUTION_ENABLED=true",
+      "Set AIRFARE_EVOLUTION_API_KEY",
+      "Restart API worker"
+    ],
+    "auto_apply": false
+  },
+  "instance_close": {
+    "symptoms": [
+      "state\": \"close\"",
+      "connection close",
+      "not open",
+      "state open",
+      "state connecting",
+      "state close",
+      "send_ok",
+      "state flap close",
+      "state flap connecting",
+      "state unknown"
+    ],
+    "fix": "reconnect_instance",
+    "steps": [
+      "GET /instance/connect/{name}",
+      "Await QR if needed",
+      "Poll connectionState until open"
+    ],
+    "auto_apply": true,
+    "sources": [
+      "https://docs.evolutionfoundation.com.br/en/evolution-api/get-connection-state (2026)",
+      "https://mintlify.wiki/EvolutionAPI/evolution-api/api/instance/connect (2026)"
+    ],
+    "history": [
+      {
+        "at": "2026-10-18T13:10:22.878782+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:11:37.006806+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:12:46.915311+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:13:11.720792+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:13:59.923692+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:15:07.079407+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:16:12.365557+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:17:18.161777+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:18:25.093181+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:18:35.089520+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:19:40.739709+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:20:46.501080+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:21:52.025026+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:22:57.601522+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:23:40.625474+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:24:06.659475+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:25:11.463942+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:26:16.881111+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:27:21.699656+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:28:26.529171+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:28:51.522132+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:29:31.154540+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:30:35.655880+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:31:40.462657+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:32:45.111166+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:33:51.565737+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:34:15.439528+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:35:01.820045+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:36:07.819598+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:37:12.790487+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:38:19.328901+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:39:32.220198+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:39:38.038745+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:40:45.464516+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:41:51.101169+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:42:57.374568+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:44:02.944180+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:44:47.529312+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:45:13.152500+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:46:18.132244+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:47:23.584486+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:48:30.565850+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:49:37.041918+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:50:06.883681+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:50:48.378044+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:51:54.923322+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:53:01.831875+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:54:09.788477+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:55:28.359904+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      },
+      {
+        "at": "2026-10-18T13:55:35.329276+00:00",
+        "resolution": "already_open",
+        "worked": true,
+        "error": "state open"
+      }
+    ],
+    "last_successful_fix": "already_open"
+  },
+  "qr_expired": {
+    "symptoms": [
+      "qr",
+      "expired",
+      "QRCODE"
+    ],
+    "fix": "refresh_qr",
+    "steps": [
+      "Call connect again for fresh QR (~60s TTL)",
+      "Prompt admin to re-scan"
+    ],
+    "auto_apply": true,
+    "sources": [
+      "Evolution connect docs — QR expires ~45–60s (2026)"
+    ]
+  },
+  "unreachable": {
+    "symptoms": [
+      "unreachable",
+      "Connection refused",
+      "ConnectTimeout",
+      "ConnectError",
+      "Evolution POST /message/sendMedia/atlas-smoke-test failed (500): Internal Server Error",
+      "Evolution POST /message/sendText/atlas-smoke-test failed (500): Internal Server Error",
+      "Evolution unreachable: timed out",
+      "Evolution unreachable: [WinError 10054] An existing connection was forcibly closed by the remote host",
+      "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it",
+      "Evolution POST /message/sendMedia/CENTRAHUB failed (500): 1006"
+    ],
+    "fix": "wait_retry_backoff",
+    "steps": [
+      "Verify Evolution host:port",
+      "Retry with exponential backoff"
+    ],
+    "auto_apply": true,
+    "history": [
+      {
+        "at": "2026-10-05T14:18:04.342176+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:19:34.549843+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:19:37.208005+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:19:39.881265+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:20:27.949155+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:20:30.575447+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:20:33.199095+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:21:12.739790+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:21:15.372163+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:21:17.993274+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:22:49.877240+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:22:52.544519+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:22:55.175198+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:24:24.710966+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:24:27.319502+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:24:29.897423+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:26:01.118752+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:26:04.407398+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:26:07.199690+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:26:58.217471+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:27:00.996278+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:27:03.894581+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:27:39.997704+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:27:42.700098+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:27:45.503106+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:29:17.134217+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:29:19.918112+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:29:22.702129+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:30:54.331720+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:30:57.093066+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:30:59.889192+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:32:31.938499+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:32:34.740071+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:32:37.505617+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:33:28.287339+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:33:31.015482+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:33:33.777312+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:34:09.758627+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:34:12.464183+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:34:15.219203+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-05T14:35:52.048723+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-06T05:18:56.378053+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-06T05:19:04.872093+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-06T05:20:01.869610+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-06T05:20:04.295252+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-06T05:20:06.816263+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-06T05:20:38.915229+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-06T05:20:41.537146+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-06T05:20:43.902374+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution unreachable: [WinError 10061] No connection could be made because the target machine actively refused it"
+      },
+      {
+        "at": "2026-10-15T06:26:01.873842+00:00",
+        "resolution": "send_failed",
+        "worked": false,
+        "error": "Evolution POST /message/sendMedia/CENTRAHUB failed (500): 1006"
+      }
+    ]
+  },
+  "auth_failed": {
+    "symptoms": [
+      "401",
+      "403",
+      "apikey",
+      "Unauthorized"
+    ],
+    "fix": "check_api_key",
+    "steps": [
+      "Verify AIRFARE_EVOLUTION_API_KEY",
+      "Rotate key if leaked"
+    ],
+    "auto_apply": false
+  },
+  "unknown": {
+    "symptoms": [
+      "Evolution GET /instance/fetchInstances failed (500): Invalid `this.prismaRepository.instance.findMany()` invocation in\nC"
+    ],
+    "fix": "unknown",
+    "steps": [],
+    "auto_apply": true,
+    "history": [
+      {
+        "at": "2026-10-07T13:57:54.894963+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution GET /instance/fetchInstances failed (500): Invalid `this.prismaRepository.instance.findMany()` invocation in\nC:\\HCM Airfare\\evolution-api\\src\\src\\api\\services\\monitor.service.ts:109:60\n\n  106       }\n  107     : { clientName };\n  108 \n→ 109 const instances = awai"
+      },
+      {
+        "at": "2026-10-07T13:57:55.101797+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution GET /instance/fetchInstances failed (500): Invalid `this.prismaRepository.instance.findMany()` invocation in\nC:\\HCM Airfare\\evolution-api\\src\\src\\api\\services\\monitor.service.ts:109:60\n\n  106       }\n  107     : { clientName };\n  108 \n→ 109 const instances = awai"
+      },
+      {
+        "at": "2026-10-07T13:57:55.374907+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution GET /instance/fetchInstances failed (500): Invalid `this.prismaRepository.instance.findMany()` invocation in\nC:\\HCM Airfare\\evolution-api\\src\\src\\api\\services\\monitor.service.ts:109:60\n\n  106       }\n  107     : { clientName };\n  108 \n→ 109 const instances = awai"
+      },
+      {
+        "at": "2026-10-12T06:54:25.431513+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution GET /instance/fetchInstances failed (500): Invalid `this.prismaRepository.instance.findMany()` invocation in\nC:\\HCM Airfare\\evolution-api\\src\\src\\api\\services\\monitor.service.ts:109:60\n\n  106       }\n  107     : { clientName };\n  108 \n→ 109 const instances = awai"
+      },
+      {
+        "at": "2026-10-12T06:54:28.683704+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution GET /instance/fetchInstances failed (500): Invalid `this.prismaRepository.instance.findMany()` invocation in\nC:\\HCM Airfare\\evolution-api\\src\\src\\api\\services\\monitor.service.ts:109:60\n\n  106       }\n  107     : { clientName };\n  108 \n→ 109 const instances = awai"
+      },
+      {
+        "at": "2026-10-13T07:21:41.920520+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution GET /instance/fetchInstances failed (500): Invalid `this.prismaRepository.instance.findMany()` invocation in\nC:\\HCM Airfare\\evolution-api\\src\\src\\api\\services\\monitor.service.ts:109:60\n\n  106       }\n  107     : { clientName };\n  108 \n→ 109 const instances = awai"
+      },
+      {
+        "at": "2026-10-13T07:21:42.588667+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution GET /instance/fetchInstances failed (500): Invalid `this.prismaRepository.instance.findMany()` invocation in\nC:\\HCM Airfare\\evolution-api\\src\\src\\api\\services\\monitor.service.ts:109:60\n\n  106       }\n  107     : { clientName };\n  108 \n→ 109 const instances = awai"
+      },
+      {
+        "at": "2026-10-13T07:21:43.000549+00:00",
+        "resolution": "probe_failed",
+        "worked": false,
+        "error": "Evolution GET /instance/fetchInstances failed (500): Invalid `this.prismaRepository.instance.findMany()` invocation in\nC:\\HCM Airfare\\evolution-api\\src\\src\\api\\services\\monitor.service.ts:109:60\n\n  106       }\n  107     : { clientName };\n  108 \n→ 109 const instances = awai"
+      }
+    ]
+  }
+}

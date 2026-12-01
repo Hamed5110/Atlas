@@ -10,16 +10,32 @@ in the domain layer so entitlement math and the console stay in sync.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from airfare_management.domain.services import PolicySettings, policy_from_preferences
+from airfare_management.domain.services import (
+    DEFAULT_AIRFARE_POLICY_AMOUNT,
+    DEFAULT_ENTITLEMENT_METHOD,
+    DEFAULT_MAX_BALANCE_DAYS,
+    ENTITLEMENT_METHOD_CALENDAR,
+    ENTITLEMENT_METHOD_ROLLING,
+    MAX_BALANCE_DAYS_LIMIT,
+    PolicySettings,
+    policy_from_preferences,
+)
 from airfare_management.infrastructure.schema import PreferenceRow
 
-SettingType = Literal["boolean", "integer", "decimal", "select"]
+SettingType = Literal["boolean", "integer", "decimal", "select", "date"]
+
+GLOBAL_MAX_PAYOUT_KEY = "airfare_rate"
+# Legacy keys that hold the same value; saving the catalog key keeps them in step.
+SETTING_MIRRORS: dict[str, tuple[str, ...]] = {
+    GLOBAL_MAX_PAYOUT_KEY: ("global_company_preference_rate",),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +65,69 @@ class SettingGroup:
 
 SETTINGS_CATALOG: tuple[SettingGroup, ...] = (
     SettingGroup(
+        key="entitlement",
+        label="Entitlement Method & Limits",
+        description="How the airfare balance is kept and how large it can grow.",
+        settings=(
+            SettingSpec(
+                key="entitlement_method",
+                label="Entitlement method",
+                type="select",
+                default=DEFAULT_ENTITLEMENT_METHOD,
+                description=(
+                    "Rolling keeps one continuous balance with no year-end reset: unused "
+                    "days are kept (never above the maximum balance), a ticket uses what "
+                    "it needs and the rest stays, and earning restarts from the travel "
+                    "date. Calendar is the original yearly method (1 Jan to 31 Dec). "
+                    "Switch back to Calendar at any time to restore the previous results."
+                ),
+                options=(
+                    (ENTITLEMENT_METHOD_ROLLING, "Rolling (continuous balance)"),
+                    (ENTITLEMENT_METHOD_CALENDAR, "Calendar year (original method)"),
+                ),
+            ),
+            SettingSpec(
+                key="max_balance_days",
+                label="Maximum balance (days)",
+                type="integer",
+                default=DEFAULT_MAX_BALANCE_DAYS,
+                description=(
+                    "The most airfare days an employee can hold. Anything above this is "
+                    "not carried. Also the opening-balance import limit. The value of one "
+                    "day is the maximum payout divided by this number."
+                ),
+                minimum=1,
+                maximum=MAX_BALANCE_DAYS_LIMIT,
+                unit="days",
+            ),
+            SettingSpec(
+                key="rolling_start_date",
+                label="Rolling go-live date",
+                type="date",
+                default="",
+                description=(
+                    "Under Rolling, each employee starts from their Calendar balance on "
+                    "this date, so nobody's figure changes on the switch day. Before this "
+                    "date the Calendar method still applies. Leave blank to count every "
+                    "employee from their joining date."
+                ),
+            ),
+            SettingSpec(
+                key=GLOBAL_MAX_PAYOUT_KEY,
+                label="Maximum payout (full balance)",
+                type="decimal",
+                default=int(DEFAULT_AIRFARE_POLICY_AMOUNT),
+                description=(
+                    "Company-wide amount paid for a full balance. Used when no employee, "
+                    "pay group or company rate is set. Also the opening-balance import "
+                    "default."
+                ),
+                minimum=1,
+                maximum=100000,
+            ),
+        ),
+    ),
+    SettingGroup(
         key="accrual",
         label="Accrual Policy",
         description="When and how much entitlement employees earn.",
@@ -74,8 +153,9 @@ SETTINGS_CATALOG: tuple[SettingGroup, ...] = (
                 type="decimal",
                 default=0,
                 description=(
-                    "Stops accrual once the total balance reaches this multiple of the "
-                    "airfare rate. 0 means no cap. Prevents large unfunded liabilities."
+                    "Liability cap as a MULTIPLE of the annual airfare rate "
+                    "(e.g. 2 = twice the rate). NOT opening days (those are 0–60 on "
+                    "Opening Balances). 0 = no multi-year liability cap."
                 ),
                 minimum=0,
                 maximum=12,
@@ -233,6 +313,45 @@ SETTINGS_CATALOG: tuple[SettingGroup, ...] = (
                     ("self_plus_one", "Self + 1 dependent"),
                     ("family", "Self + family"),
                 ),
+            ),
+            SettingSpec(
+                key="fare_check_mode",
+                label="Fare check before issue",
+                type="select",
+                default="enforce",
+                description=(
+                    "Compares the ticket price with the median paid fare for the same route. "
+                    "Enforce requires a reason and an approval authority when the price is "
+                    "above the tolerance (red). Warn only shows the light. Off hides it."
+                ),
+                options=(
+                    ("enforce", "Enforce (red needs reason + approval)"),
+                    ("warn", "Warn only"),
+                    ("off", "Off"),
+                ),
+            ),
+            SettingSpec(
+                key="fare_check_tolerance_pct",
+                label="Fare tolerance above benchmark",
+                type="integer",
+                default=15,
+                description=(
+                    "Up to the benchmark is green, up to benchmark + this percentage is "
+                    "amber, anything higher is red."
+                ),
+                minimum=0,
+                maximum=200,
+                unit="%",
+            ),
+            SettingSpec(
+                key="fare_check_lookback_months",
+                label="Fare benchmark history",
+                type="integer",
+                default=12,
+                description="How many months of issued tickets form the route benchmark.",
+                minimum=1,
+                maximum=60,
+                unit="months",
             ),
         ),
     ),
@@ -405,6 +524,9 @@ def _coerce(spec: SettingSpec, raw: Any) -> Any:
             return int(Decimal(str(raw)))
         if spec.type == "decimal":
             return Decimal(str(raw))
+        if spec.type == "date":
+            text = str(raw).strip()
+            return date.fromisoformat(text[:10]).isoformat() if text else ""
         value = str(raw).strip().lower()
         allowed = {option for option, _ in spec.options}
         return value if value in allowed else spec.default
@@ -419,6 +541,8 @@ def validate_setting(key: str, raw: Any) -> Any:
         raise ValueError(f"Unknown setting '{key}'.")
     _, spec = entry
     value = _coerce(spec, raw)
+    if spec.type == "date" and str(raw or "").strip() and not value:
+        raise ValueError(f"{spec.label} must be a date (YYYY-MM-DD).")
     if spec.type in {"integer", "decimal"}:
         numeric = float(value)
         if spec.minimum is not None and numeric < spec.minimum:
@@ -439,9 +563,31 @@ def _stored_map(session: Session) -> dict[str, Any]:
     return {row.preference_key: row.value for row in rows}
 
 
+def load_settings(session: Session, keys: tuple[str, ...]) -> dict[str, Any]:
+    """Return coerced catalog values for ``keys``, using catalog defaults when unset."""
+    stored = _stored_map(session)
+    return {key: _coerce(CATALOG_INDEX[key][1], stored.get(key)) for key in keys}
+
+
 def load_policy(session: Session) -> PolicySettings:
     """Load the effective global policy, defaulting to proven ATLAS behavior."""
     return policy_from_preferences(_stored_map(session))
+
+
+def global_max_payout(session: Session) -> Decimal:
+    """Company-wide maximum payout from Settings (catalog key, then its legacy mirror)."""
+    stored = _stored_map(session)
+    for key in (GLOBAL_MAX_PAYOUT_KEY, *SETTING_MIRRORS[GLOBAL_MAX_PAYOUT_KEY]):
+        raw = stored.get(key)
+        if raw in (None, ""):
+            continue
+        try:
+            value = Decimal(str(raw))
+        except (InvalidOperation, ValueError):
+            continue
+        if value > 0:
+            return value
+    return DEFAULT_AIRFARE_POLICY_AMOUNT
 
 
 def catalog_with_values(session: Session) -> list[dict[str, Any]]:
@@ -514,4 +660,6 @@ def to_allocation_policy(settings: PolicySettings):
         cycle_reset_basis=settings.cycle_reset_basis,
         rate_change_handling=settings.rate_change_handling,
         rounding_rule=settings.rounding_rule,
+        entitlement_method=settings.entitlement_method,
+        max_balance_days=settings.max_balance_days,
     )

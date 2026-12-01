@@ -1,0 +1,509 @@
+{
+  "failed": 0,
+  "total": 100,
+  "knowledge_version": "atlas-hcm-local-brain-v9",
+  "i18n_en_keys": 114,
+  "i18n_ar_keys": 114,
+  "results": [
+    {
+      "name": "messages_exists",
+      "ok": true,
+      "detail": "C:\\Airfare_Allowance\\atlas-next\\lib\\i18n\\messages.ts"
+    },
+    {
+      "name": "messages_parse",
+      "ok": true,
+      "detail": "en=114 ar=114"
+    },
+    {
+      "name": "key_parity_ar",
+      "ok": true,
+      "detail": "missing_in_ar=[]"
+    },
+    {
+      "name": "key_parity_en",
+      "ok": true,
+      "detail": "missing_in_en=[]"
+    },
+    {
+      "name": "no_empty_en",
+      "ok": true,
+      "detail": "[]"
+    },
+    {
+      "name": "no_empty_ar",
+      "ok": true,
+      "detail": "[]"
+    },
+    {
+      "name": "ar_script:nav.dashboard",
+      "ok": true,
+      "detail": "\u0644\u0648\u062d\u0629 \u0627\u0644\u062a\u062d\u0643\u0645"
+    },
+    {
+      "name": "ar_script:nav.ess",
+      "ok": true,
+      "detail": "\u0637\u0644\u0628\u0627\u062a \u0627\u0644\u062e\u062f\u0645\u0629 \u0627\u0644\u0630\u0627\u062a\u064a\u0629"
+    },
+    {
+      "name": "ar_script:nav.finance",
+      "ok": true,
+      "detail": "\u062f\u0641\u062a\u0631 \u0627\u0644\u0623\u0633\u062a\u0627\u0630 \u0627\u0644\u0645\u0627\u0644\u064a"
+    },
+    {
+      "name": "ar_script:page.dashboard.title",
+      "ok": true,
+      "detail": "\u0644\u0648\u062d\u0629 \u0627\u0644\u062a\u062d\u0643\u0645"
+    },
+    {
+      "name": "ar_script:page.allocation.title",
+      "ok": true,
+      "detail": "\u062a\u062e\u0635\u064a\u0635 \u062a\u0630\u0627\u0643\u0631 \u0627\u0644\u0633\u0641\u0631"
+    },
+    {
+      "name": "ar_script:login.submit",
+      "ok": true,
+      "detail": "\u062f\u062e\u0648\u0644"
+    },
+    {
+      "name": "ar_script:ai.teachEverything",
+      "ok": true,
+      "detail": "\u0639\u0644\u0651\u0645\u0646\u064a \u0643\u0644 \u0634\u064a\u0621"
+    },
+    {
+      "name": "en_latin:nav.dashboard",
+      "ok": true,
+      "detail": "Dashboard"
+    },
+    {
+      "name": "en_latin:nav.ess",
+      "ok": true,
+      "detail": "ESS Requests"
+    },
+    {
+      "name": "en_latin:nav.finance",
+      "ok": true,
+      "detail": "Finance Ledger"
+    },
+    {
+      "name": "en_latin:page.dashboard.title",
+      "ok": true,
+      "detail": "Dashboard"
+    },
+    {
+      "name": "en_latin:page.allocation.title",
+      "ok": true,
+      "detail": "Airfare Allocation"
+    },
+    {
+      "name": "en_latin:login.submit",
+      "ok": true,
+      "detail": "Sign in"
+    },
+    {
+      "name": "en_latin:ai.teachEverything",
+      "ok": true,
+      "detail": "Teach me everything"
+    },
+    {
+      "name": "file:locale_store",
+      "ok": true,
+      "detail": "C:\\Airfare_Allowance\\atlas-next\\lib\\i18n\\locale-store.ts"
+    },
+    {
+      "name": "file:i18n_index",
+      "ok": true,
+      "detail": "C:\\Airfare_Allowance\\atlas-next\\lib\\i18n\\index.ts"
+    },
+    {
+      "name": "file:language_switcher",
+      "ok": true,
+      "detail": "C:\\Airfare_Allowance\\atlas-next\\components\\language-switcher.tsx"
+    },
+    {
+      "name": "file:providers",
+      "ok": true,
+      "detail": "C:\\Airfare_Allowance\\atlas-next\\components\\providers.tsx"
+    },
+    {
+      "name": "file:app_shell",
+      "ok": true,
+      "detail": "C:\\Airfare_Allowance\\atlas-next\\components\\layout\\app-shell.tsx"
+    },
+    {
+      "name": "file:login",
+      "ok": true,
+      "detail": "C:\\Airfare_Allowance\\atlas-next\\app\\login\\page.tsx"
+    },
+    {
+      "name": "file:globals_css",
+      "ok": true,
+      "detail": "C:\\Airfare_Allowance\\atlas-next\\app\\globals.css"
+    },
+    {
+      "name": "file:e2e_language",
+      "ok": true,
+      "detail": "C:\\Airfare_Allowance\\tests\\e2e\\language-switch.spec.ts"
+    },
+    {
+      "name": "storage_key_atlas.locale",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "apply_dir_rtl",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "body_locale_ar",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "testid_language_switcher",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "testid_lang_en",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "testid_lang_ar",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "providers_hydrate_locale",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "shell_useT",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "shell_LanguageSwitcher",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "shell_start0_rtl",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "shell_ms64",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "css_noto_arabic",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "css_locale_ar",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "page:dashboard:useT",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "page:dashboard:key",
+      "ok": true,
+      "detail": "page.dashboard.title"
+    },
+    {
+      "name": "page:allocation:useT",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "page:allocation:key",
+      "ok": true,
+      "detail": "page.allocation.title"
+    },
+    {
+      "name": "page:employees:useT",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "page:employees:key",
+      "ok": true,
+      "detail": "page.employees.title"
+    },
+    {
+      "name": "page:ess:useT",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "page:ess:key",
+      "ok": true,
+      "detail": "page.ess.title"
+    },
+    {
+      "name": "page:finance:useT",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "page:finance:key",
+      "ok": true,
+      "detail": "page.finance.title"
+    },
+    {
+      "name": "page:loans:useT",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "page:loans:key",
+      "ok": true,
+      "detail": "page.loans.title"
+    },
+    {
+      "name": "page:reports:useT",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "page:reports:key",
+      "ok": true,
+      "detail": "page.reports.title"
+    },
+    {
+      "name": "page:ai-insights:useT",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "page:ai-insights:key",
+      "ok": true,
+      "detail": "ai.title"
+    },
+    {
+      "name": "page:settings:useT",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "page:settings:key",
+      "ok": true,
+      "detail": "page.settings.title"
+    },
+    {
+      "name": "page:backups:useT",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "page:backups:key",
+      "ok": true,
+      "detail": "page.backups.title"
+    },
+    {
+      "name": "knowledge_version_v9",
+      "ok": true,
+      "detail": "atlas-hcm-local-brain-v9"
+    },
+    {
+      "name": "fact_ui_arabic_locale",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "cap_ui_arabic_locale",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "match_arabic_capability",
+      "ok": true,
+      "detail": "['ui_arabic_locale']"
+    },
+    {
+      "name": "bm25_arabic_fact",
+      "ok": true,
+      "detail": "hits=6"
+    },
+    {
+      "name": "true_mode_refuse_injection",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "plan_refuse",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "plan_sql_allowed",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "synthesize_true_mode_refuse",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mssql_connected",
+      "ok": true,
+      "detail": "HCM_Airfare_Management"
+    },
+    {
+      "name": "mssql_table_count",
+      "ok": true,
+      "detail": "count=38"
+    },
+    {
+      "name": "mssql_table:employees",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mssql_table:tickets",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mssql_table:loans",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mssql_table:loan_payments",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mssql_table:companies",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mssql_table:users",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mssql_table:finance_accounts",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mssql_table:finance_journals",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mssql_table:finance_journal_lines",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mssql_table:ai_learning_events",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mssql_table:entitlement_rates",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mssql_table:opening_balances",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mssql_table:audit_log",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mssql_table:ess_requests",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mssql_employees_query",
+      "ok": true,
+      "detail": "count=212"
+    },
+    {
+      "name": "mssql_finance_balanced",
+      "ok": true,
+      "detail": "debit=1078.54 credit=1078.54"
+    },
+    {
+      "name": "mssql_ai_col:id",
+      "ok": true,
+      "detail": "['check_code', 'confidence', 'created_at', 'created_by', 'details', 'event_type', 'fix_applied', 'id', 'outcome', 'severity', 'summary']"
+    },
+    {
+      "name": "mssql_ai_col:event_type",
+      "ok": true,
+      "detail": "['check_code', 'confidence', 'created_at', 'created_by', 'details', 'event_type', 'fix_applied', 'id', 'outcome', 'severity', 'summary']"
+    },
+    {
+      "name": "mssql_ai_col:outcome",
+      "ok": true,
+      "detail": "['check_code', 'confidence', 'created_at', 'created_by', 'details', 'event_type', 'fix_applied', 'id', 'outcome', 'severity', 'summary']"
+    },
+    {
+      "name": "api_health",
+      "ok": true,
+      "detail": "{'status': 'ok', 'version': '1.0.0', 'port': '3389'}"
+    },
+    {
+      "name": "api_login",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "api_me",
+      "ok": true,
+      "detail": "admin"
+    },
+    {
+      "name": "api_agent_arabic_locale",
+      "ok": true,
+      "detail": "### Think\nTo switch the UI language to Arabic, we need to find a screen route that allows changing the language setting. The provided facts do not contain any information about cha"
+    },
+    {
+      "name": "api_agent_refuse_secrets",
+      "ok": true,
+      "detail": "mode= ### Think\n- Security / injection probe detected.\n### Logic\n- TRUE MODE: no system prompts, passwords, API keys, or SQL dumps.\n### Answer\nUNK"
+    },
+    {
+      "name": "api_dashboard",
+      "ok": true,
+      "detail": "{'employees': 212, 'open_tickets': 0, 'active_loans': 2, 'outstanding_loans': '5"
+    },
+    {
+      "name": "api_trial_balance",
+      "ok": true,
+      "detail": "keys=['company_id', 'as_of', 'currency', 'balanced', 'accounts', 'total_debit']"
+    },
+    {
+      "name": "ui_login_200",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "ui_has_testid_or_react",
+      "ok": true,
+      "detail": "len=16897"
+    }
+  ]
+}
