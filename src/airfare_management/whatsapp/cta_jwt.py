@@ -5,11 +5,17 @@ from __future__ import annotations
 import secrets
 import time
 import uuid
+from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 
 import jwt
+from sqlalchemy import delete
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 from airfare_management.config import Settings
+from airfare_management.infrastructure.ops_store_schema import WaUsedTokenRow
 
 
 class CtaJwtError(Exception):
@@ -49,7 +55,10 @@ def mint_cta_token(
     return jwt.encode(claims, key, algorithm=alg)
 
 
-def consume_cta_token(settings: Settings, token: str) -> dict[str, Any]:
+def consume_cta_token(
+    settings: Settings, token: str, sessions: Callable[[], Session] | None = None
+) -> dict[str, Any]:
+    """Verify and spend a CTA token. With ``sessions`` the spent jti is recorded in MSSQL."""
     key, alg = _verify_material(settings)
     try:
         claims = jwt.decode(
@@ -65,11 +74,26 @@ def consume_cta_token(settings: Settings, token: str) -> dict[str, Any]:
     if not jti:
         raise CtaJwtError("missing_jti")
     now = time.time()
+    if sessions is not None:
+        _spend_jti_db(sessions, jti, float(claims.get("exp") or now))
+        return claims
     _purge_jti(now)
     if jti in _USED_JTI:
         raise CtaJwtError("jti_replay")
     _USED_JTI[jti] = float(claims.get("exp") or now)
     return claims
+
+
+def _spend_jti_db(sessions: Callable[[], Session], jti: str, exp: float) -> None:
+    now = datetime.now(UTC)
+    with sessions() as session:
+        session.execute(delete(WaUsedTokenRow).where(WaUsedTokenRow.expires_at < now))
+        session.add(WaUsedTokenRow(jti=jti[:64], expires_at=datetime.fromtimestamp(exp, UTC)))
+        try:
+            session.commit()
+        except IntegrityError as exc:
+            session.rollback()
+            raise CtaJwtError("jti_replay") from exc
 
 
 def _signing_material(settings: Settings) -> tuple[Any, str]:

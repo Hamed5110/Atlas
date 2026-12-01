@@ -6,11 +6,17 @@ import hashlib
 import logging
 import secrets
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from redis import Redis
 from redis.exceptions import RedisError
+from sqlalchemy import delete, update
+from sqlalchemy.orm import Session
+
+from airfare_management.infrastructure.ops_store_schema import WaNonceRow
 
 LOGGER = logging.getLogger("airfare.whatsapp.nonce")
 
@@ -63,7 +69,11 @@ def new_nonce() -> str:
 
 
 class NonceStore:
-    """Single-use nonce with 48h user TTL and ≤72h anti-replay retention."""
+    """Single-use nonce with 48h user TTL and ≤72h anti-replay retention.
+
+    With ``sessions`` (the app's MSSQL session factory) nonces live in ``wa_nonces`` and
+    survive restarts and multiple workers; Redis / process memory is only the no-database path.
+    """
 
     def __init__(
         self,
@@ -71,11 +81,15 @@ class NonceStore:
         *,
         action_hours: int = 48,
         replay_hours: int = 72,
+        sessions: Callable[[], Session] | None = None,
     ) -> None:
         self.action_seconds = action_hours * 3600
         self.replay_seconds = replay_hours * 3600
         self._memory: dict[str, dict[str, Any]] = {}
         self._redis: Redis | None = None
+        self._sessions = sessions
+        if sessions is not None:
+            return
         try:
             client: Redis = Redis.from_url(
                 redis_url, socket_connect_timeout=1, socket_timeout=1, decode_responses=True
@@ -93,6 +107,22 @@ class NonceStore:
     def issue(self, *, external_id: str, action: str, recipient_jid: str) -> str:
         nonce = new_nonce()
         key = self._key(nonce, external_id, action.upper())
+        if self._sessions is not None:
+            now = datetime.now(UTC)
+            with self._sessions() as session:
+                session.execute(delete(WaNonceRow).where(WaNonceRow.expires_at < now))
+                session.add(
+                    WaNonceRow(
+                        key_hash=key.removeprefix("wa:nonce:"),
+                        external_id=external_id,
+                        action=action.upper(),
+                        jid=recipient_jid,
+                        issued_at=now,
+                        expires_at=now + timedelta(seconds=self.replay_seconds),
+                    )
+                )
+                session.commit()
+            return nonce
         record = {
             "nonce": nonce,
             "external_id": external_id,
@@ -110,6 +140,8 @@ class NonceStore:
         if now - payload.sent_ts > self.action_seconds:
             raise ValueError("expired")
         key = self._key(payload.nonce, payload.external_id, payload.action)
+        if self._sessions is not None:
+            return self._consume_db(key.removeprefix("wa:nonce:"), payload, sender_jid)
         record = self._get(key)
         if record is None:
             raise ValueError("nonce_unknown")
@@ -127,6 +159,34 @@ class NonceStore:
         record["consumed"] = True
         record["consumed_at"] = now
         self._set(key, record, self.replay_seconds)
+        return "ok"
+
+    def _consume_db(self, key_hash: str, payload: ButtonPayload, sender_jid: str) -> str:
+        assert self._sessions is not None
+        now = datetime.now(UTC)
+        with self._sessions() as session:
+            row = session.get(WaNonceRow, key_hash)
+            if row is None:
+                raise ValueError("nonce_unknown")
+            if row.consumed_at is not None:
+                raise ValueError("replay")
+            if row.jid != sender_jid:
+                raise ValueError("jid_mismatch")
+            if row.external_id != payload.external_id:
+                raise ValueError("id_mismatch")
+            if row.action != payload.action:
+                raise ValueError("action_mismatch")
+            issued = row.issued_at if row.issued_at.tzinfo else row.issued_at.replace(tzinfo=UTC)
+            if (now - issued).total_seconds() > self.action_seconds:
+                raise ValueError("expired")
+            claimed = session.execute(
+                update(WaNonceRow)
+                .where(WaNonceRow.key_hash == key_hash, WaNonceRow.consumed_at.is_(None))
+                .values(consumed_at=now)
+            ).rowcount
+            session.commit()
+        if claimed != 1:
+            raise ValueError("replay")
         return "ok"
 
     def _set(self, key: str, value: dict[str, Any], ttl: int) -> None:
