@@ -50,6 +50,15 @@ type WaStatus = {
   } | null;
   default_instance?: string;
   webhook_public_url?: string | null;
+  keepalive?: {
+    enabled?: boolean;
+    running?: boolean;
+    interval_seconds?: number;
+    last_ok?: boolean | null;
+    last_state?: string | null;
+    last_detail?: string;
+    reconnect_count?: number;
+  };
 };
 
 type WaPortCheck = {
@@ -389,7 +398,7 @@ export function WhatsAppConnectionPanel() {
               WhatsApp (Evolution)
             </CardTitle>
             <CardDescription>
-              Cloud-first approvals · Baileys QR for lab · Decision lock enforced on send
+              Cloud-first approvals · Baileys QR · idle keepalive reconnects without a new QR
             </CardDescription>
           </div>
           <Badge variant={badgeVariant}>{badgeLabel}</Badge>
@@ -613,6 +622,20 @@ export function WhatsAppConnectionPanel() {
                 <span className="text-xs text-red-600">{instancesQ.data.evolution_error}</span>
               ) : null}
             </div>
+            {statusQ.data?.keepalive?.enabled ? (
+              <p className="text-xs text-[var(--color-muted-foreground)]" data-testid="wa-keepalive-status">
+                Keepalive{" "}
+                {statusQ.data.keepalive.running ? "running" : "starting"} every{" "}
+                {statusQ.data.keepalive.interval_seconds ?? 90}s
+                {statusQ.data.keepalive.last_state
+                  ? ` · last ${statusQ.data.keepalive.last_state}`
+                  : ""}
+                {typeof statusQ.data.keepalive.reconnect_count === "number" &&
+                statusQ.data.keepalive.reconnect_count > 0
+                  ? ` · soft reconnects ${statusQ.data.keepalive.reconnect_count}`
+                  : ""}
+              </p>
+            ) : null}
 
             <div className="grid gap-3 md:grid-cols-2">
               <label className="space-y-1 text-sm">
