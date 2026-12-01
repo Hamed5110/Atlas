@@ -56,6 +56,7 @@ import {
 import { CardGridSkeleton, ListSkeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/toast";
 import { api, ApiError, download, downloadPost, errorMessage, getBlob, postBlob } from "@/lib/api";
+import { fetchEmployeesMaster } from "@/lib/employees-master";
 import {
   fmtDate,
   initials,
@@ -93,6 +94,7 @@ import {
   ticketQueryChips,
 } from "@/lib/ticket-search";
 import {
+  editSettlementDesk,
   settlementKpis,
   ticketPayBreakdown,
 } from "@/lib/ticket-money";
@@ -101,6 +103,9 @@ import { ExcelToolbar } from "@/components/excel-toolbar";
 
 type PreviewData = Record<string, unknown>;
 type LinkedLoanPrompt = null | "edit" | "delete-ticket" | "delete-loan-only";
+
+/** Edit scope: Ticket request = full fields; Notes only = notes + docs + optional WA. */
+type TicketEditScope = "ticket_request" | "notes";
 
 interface TicketEditForm {
   travel_date: string;
@@ -118,6 +123,14 @@ interface TicketEditForm {
   manager_approval: string;
   manager_whatsapp: string;
   notify_whatsapp: boolean;
+  /** Full ticket request edit vs notes-only. */
+  edit_scope: TicketEditScope;
+  /** WhatsApp pack parts — operator chooses what to merge. */
+  wa_include_slip: boolean;
+  wa_include_ticket_doc: boolean;
+  wa_include_leave_doc: boolean;
+  /** Explicit All documents (merged) pack → Merged-{ticket}.pdf */
+  wa_include_merged: boolean;
 }
 
 const EXCESS_OPTIONS = [
@@ -169,6 +182,21 @@ const WORKFLOW: Record<string, Array<{ next: string; label: string; icon: typeof
   approved: [],
   rejected: [{ next: "draft", label: "Re-open", icon: Clock, tone: "outline" }],
 };
+
+/** Mirror API `_allocation_wa_pack_filename` — Merged / single type / All-Documents. */
+function allocationWaPackFilename(
+  code: string,
+  flags: { slip: boolean; ticket: boolean; leave: boolean; merged?: boolean }
+): string {
+  const safe = (code || "allocation").replace(/[/\\]/g, "-").slice(0, 64) || "allocation";
+  if (flags.merged) return `Merged-${safe}.pdf`;
+  const selected = [flags.slip, flags.ticket, flags.leave].filter(Boolean).length;
+  if (selected >= 2) return `All-Documents-${safe}.pdf`;
+  if (flags.slip) return `A4-Allocation-${safe}.pdf`;
+  if (flags.ticket) return `Ticket-Document-${safe}.pdf`;
+  if (flags.leave) return `Leave-Settlement-${safe}.pdf`;
+  return `All-Documents-${safe}.pdf`;
+}
 
 function paymentOptionLabel(handling: string | null | undefined): string {
   const key = (handling || "").trim().toUpperCase();
@@ -282,6 +310,8 @@ function AllocationPage() {
     return { days, backOn: back ? back.toISOString().slice(0, 10) : "", error: null, warning };
   }, [tripType, leaveStart, leaveEnd, travelDate, t]);
   const [preview, setPreview] = useState<PreviewData | null>(null);
+  /** Last ticket created from this Issue form — enables Send WhatsApp only without re-save. */
+  const [lastIssuedTicketId, setLastIssuedTicketId] = useState<string | null>(null);
   const [ticketSearch, setTicketSearch] = useState("");
   /** Keep in sync with approvalDesk — first paint must match the "Waiting for approval" title. */
   const [statusFilter, setStatusFilter] = useState("submitted");
@@ -293,7 +323,15 @@ function AllocationPage() {
   const [rejectReason, setRejectReason] = useState("");
   const [selectedTickets, setSelectedTickets] = useState<Set<string>>(() => new Set());
   const [bulkAction, setBulkAction] = useState<{ next: string; label: string } | null>(null);
+  /** PeopleSoft/Concur Create·Modify: edit loads into this screen (not a detached modal). */
   const [editing, setEditing] = useState<Ticket | null>(null);
+  /**
+   * Edit money mode: false = pin issued pot/settlement (snapshot).
+   * true only after the operator clicks Calculate entitlement (live pot).
+   * Fare / loan / payment-option changes recompute KPIs locally against the pinned pot.
+   */
+  const [editUseLiveEntitlement, setEditUseLiveEntitlement] = useState(false);
+  const ticketRequestRef = useRef<HTMLDivElement | null>(null);
   const [deleting, setDeleting] = useState<Ticket | null>(null);
   const [loanConfirmOpen, setLoanConfirmOpen] = useState(false);
   const [confirmTerms, setConfirmTerms] = useState<LoanTermsValue>({ months: "12", emi: null });
@@ -321,10 +359,27 @@ function AllocationPage() {
     manager_approval: "",
     manager_whatsapp: "",
     notify_whatsapp: false,
+    edit_scope: "ticket_request",
+    wa_include_slip: true,
+    wa_include_ticket_doc: true,
+    wa_include_leave_doc: true,
+    wa_include_merged: false,
   });
-  /** Optional uploads — A4 slip is always generated; attached files join the pack. */
+  /** Optional uploads — operator picks which join the WhatsApp pack. */
   const [pendingTicketDoc, setPendingTicketDoc] = useState<File | null>(null);
   const [pendingLeaveDoc, setPendingLeaveDoc] = useState<File | null>(null);
+  /** Prevent double-pick races from stacking the same attach on edit. */
+  const [attachBusy, setAttachBusy] = useState(false);
+  /** Issue WhatsApp pack selection (independent of whether a file was picked). */
+  const [waIncludeSlip, setWaIncludeSlip] = useState(true);
+  const [waIncludeTicketDoc, setWaIncludeTicketDoc] = useState(true);
+  const [waIncludeLeaveDoc, setWaIncludeLeaveDoc] = useState(true);
+  const [waIncludeMerged, setWaIncludeMerged] = useState(false);
+  /** Hidden file inputs — Change / Replace opens the matching picker. */
+  const issueTicketFileRef = useRef<HTMLInputElement>(null);
+  const issueLeaveFileRef = useRef<HTMLInputElement>(null);
+  const editTicketFileRef = useRef<HTMLInputElement>(null);
+  const editLeaveFileRef = useRef<HTMLInputElement>(null);
 
   // Card More menu: Escape / outside click / scroll closes it (APG overflow-menu pattern).
   useEffect(() => {
@@ -356,8 +411,8 @@ function AllocationPage() {
   }, [cardMoreId]);
 
   const employees = useQuery({
-    queryKey: ["employees", "all"],
-    queryFn: () => api<Employee[]>("/employees?limit=500"),
+    queryKey: ["employees-master", "all-companies", "full_name", ""],
+    queryFn: () => fetchEmployeesMaster(),
   });
   const tickets = useQuery({
     queryKey: ["tickets", "register"],
@@ -408,6 +463,7 @@ function AllocationPage() {
     if (!deepEmployeeId) return;
     setEmployeeId(deepEmployeeId);
     setPreview(null);
+    setLastIssuedTicketId(null);
     router.replace(appPath("/allocation"));
   }, [deepEmployeeId]);
   useEffect(() => {
@@ -589,11 +645,12 @@ function AllocationPage() {
     if (!employeeId || !travelDate) return 0;
     const year = Number(String(travelDate).slice(0, 4));
     return (tickets.data ?? []).filter((t) => {
+      if (editing && t.id === editing.id) return false;
       if (String(t.employee_id) !== String(employeeId)) return false;
       if (Number(String(t.travel_date).slice(0, 4)) !== year) return false;
       return ["draft", "submitted", "approved", "paid"].includes(t.status);
     }).length;
-  }, [tickets.data, employeeId, travelDate]);
+  }, [tickets.data, employeeId, travelDate, editing]);
 
   const sameDayTicket = useMemo(() => {
     if (!employeeId || !travelDate) return null;
@@ -603,10 +660,12 @@ function AllocationPage() {
         (t) =>
           String(t.employee_id) === String(employeeId) &&
           String(t.travel_date).slice(0, 10) === day &&
-          ["draft", "submitted", "approved", "paid"].includes(t.status)
+          ["draft", "submitted", "approved", "paid"].includes(t.status) &&
+          // SAP Fiori / PeopleSoft: the record under edit is not a conflict with itself.
+          !(editing && t.id === editing.id)
       ) ?? null
     );
-  }, [tickets.data, employeeId, travelDate]);
+  }, [tickets.data, employeeId, travelDate, editing]);
 
   // A new ticket must be dated after the employee's latest live ticket.
   const laterTicket = useMemo(() => {
@@ -618,11 +677,12 @@ function AllocationPage() {
           (t) =>
             String(t.employee_id) === String(employeeId) &&
             String(t.travel_date).slice(0, 10) > day &&
-            ["draft", "submitted", "approved", "paid"].includes(t.status)
+            ["draft", "submitted", "approved", "paid"].includes(t.status) &&
+            !(editing && t.id === editing.id)
         )
         .sort((a, b) => String(b.travel_date).localeCompare(String(a.travel_date)))[0] ?? null
     );
-  }, [tickets.data, employeeId, travelDate, sameDayTicket]);
+  }, [tickets.data, employeeId, travelDate, sameDayTicket, editing]);
 
   const fareCheck = useFareCheck(origin, destination, Number(amount) || 0, travelDate);
   const fareRed = Boolean(fareCheck.data?.reason_required);
@@ -669,37 +729,111 @@ function AllocationPage() {
   });
 
   const openEdit = (ticket: Ticket) => {
+    // Concur / PeopleSoft Create·Modify: load into the same Ticket request surface so
+    // entitlement, fare check, and WhatsApp fan-out stay visible (SAP Fiori in-place).
     setEditing(ticket);
+    // Pin issued Settlement / Entitlement until Calculate (do not auto-overwrite loan etc.).
+    setEditUseLiveEntitlement(false);
     setLoanConfirmOpen(false);
     const handling =
       ticket.excess_handling === "LOAN" ? "CONVERT_TO_LOAN" : ticket.excess_handling || "SELF_PAID";
-    // Prefill approval from Reporting-to master; one-off WA extras stay blank
-    // (Reporting manager / HR / MD resolve from master + Settings at send time).
     const emp =
       (employees.data ?? []).find((e) => e.id === ticket.employee_id) ?? null;
     const officerKey = String(emp?.reporting_officer_id || "").trim();
     const officer = officerKey
       ? (employees.data ?? []).find((e) => e.id === officerKey || e.code === officerKey) ?? null
       : null;
+    const travel = String(ticket.travel_date).slice(0, 10);
+    const leaveS = ticket.leave_start_date ? String(ticket.leave_start_date).slice(0, 10) : "";
+    const leaveE = ticket.leave_end_date ? String(ticket.leave_end_date).slice(0, 10) : "";
+    const noteText = ticket.notes || "";
+    const oneWayFinal = /one way only|cancellation \(final/i.test(noteText);
+    const oneWayLater = /return booked later/i.test(noteText);
+    const oneWayBack = /return back ticket/i.test(noteText);
+    const roundTrip = Boolean(leaveS && leaveE) && !oneWayFinal && !oneWayLater && !oneWayBack;
+    const approval = officer
+      ? `${officer.code} — ${officer.full_name}`
+      : officerKey || "";
+    const emi =
+      ticket.loan_repayment_basis === "emi" && ticket.loan_emi != null
+        ? String(Number(ticket.loan_emi))
+        : null;
+
+    setEmployeeId(ticket.employee_id);
+    setTravelDate(travel);
+    setOrigin(ticket.origin_code || "");
+    setDestination(ticket.destination_code || "");
+    setAmount(String(ticket.ticket_cost ?? ""));
+    setExcessOption(handling);
+    setTenure(String(ticket.tenure_months || 12));
+    setTenureEmi(emi);
+    setTripType(roundTrip ? "ROUND_TRIP" : "ONE_WAY");
+    setOneWayPurpose(
+      oneWayFinal ? "FINAL" : oneWayLater ? "RETURN_LATER" : oneWayBack ? "RETURN_BACK" : ""
+    );
+    setLeaveStart(leaveS);
+    setLeaveEnd(leaveE);
+    setNotes(noteText);
+    setManagerApproval(approval);
+    setManagerWa1("");
+    setManagerWa2("");
+    setManagerWaOther("");
+    setPendingTicketDoc(null);
+    setPendingLeaveDoc(null);
+    setWaIncludeSlip(true);
+    setWaIncludeTicketDoc(true);
+    setWaIncludeLeaveDoc(true);
+    setWaIncludeMerged(false);
+    setFareReason("");
+    setPreview(null);
+
     setEditForm({
-      travel_date: String(ticket.travel_date).slice(0, 10),
+      travel_date: travel,
       origin_code: ticket.origin_code,
       destination_code: ticket.destination_code,
       ticket_cost: String(ticket.ticket_cost),
       entitlement: String(ticket.entitlement),
       excess_handling: handling,
       tenure_months: String(ticket.tenure_months || 12),
-      emi_amount:
-        ticket.loan_repayment_basis === "emi" && ticket.loan_emi != null ? String(Number(ticket.loan_emi)) : null,
-      leave_start_date: ticket.leave_start_date ? String(ticket.leave_start_date).slice(0, 10) : "",
-      leave_end_date: ticket.leave_end_date ? String(ticket.leave_end_date).slice(0, 10) : "",
-      notes: ticket.notes || "",
-      manager_approval: officer
-        ? `${officer.code} — ${officer.full_name}`
-        : officerKey || "",
+      emi_amount: emi,
+      leave_start_date: leaveS,
+      leave_end_date: leaveE,
+      notes: noteText,
+      manager_approval: approval,
       manager_whatsapp: "",
       notify_whatsapp: false,
+      edit_scope: "ticket_request",
+      wa_include_slip: true,
+      wa_include_ticket_doc: true,
+      wa_include_leave_doc: true,
+      wa_include_merged: false,
     });
+
+    requestAnimationFrame(() => {
+      ticketRequestRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  };
+
+  const cancelScreenEdit = () => {
+    setEditing(null);
+    setEditUseLiveEntitlement(false);
+    setLoanConfirmOpen(false);
+    setPendingTicketDoc(null);
+    setPendingLeaveDoc(null);
+    // Reset pack toggles so a later Issue does not inherit edit-session unchecks.
+    setWaIncludeSlip(true);
+    setWaIncludeTicketDoc(true);
+    setWaIncludeLeaveDoc(true);
+    setWaIncludeMerged(false);
+    setEditForm((f) => ({
+      ...f,
+      notify_whatsapp: false,
+      edit_scope: "ticket_request",
+      wa_include_slip: true,
+      wa_include_ticket_doc: true,
+      wa_include_leave_doc: true,
+      wa_include_merged: false,
+    }));
   };
 
   /** Delete one ticket; a linked recovery loan is asked about first. */
@@ -767,6 +901,13 @@ function AllocationPage() {
       await api(`/attachments/${row.id}`, { method: "DELETE" });
       toast.success(t("alloc.docs.removed"), row.original_name);
       setAttachmentPendingDelete(null);
+      if (row.entity_type === "ticket_receipt") {
+        setWaIncludeTicketDoc(false);
+        setEditForm((f) => ({ ...f, wa_include_ticket_doc: false }));
+      } else if (row.entity_type === "leave_settlement") {
+        setWaIncludeLeaveDoc(false);
+        setEditForm((f) => ({ ...f, wa_include_leave_doc: false }));
+      }
       await queryClient.invalidateQueries({ queryKey: ["attachments"] });
       // Keep the viewer coherent if the open page was the deleted upload.
       if (viewingDeleted) setViewerIndex(0);
@@ -786,6 +927,18 @@ function AllocationPage() {
       return api<TicketAttachmentMeta[]>(`/attachments?entity_id=${editing.id}`);
     },
   });
+
+  /** One row per type (API returns newest first) — edit UI must never show stacked dupes. */
+  const latestEditAttachments = useMemo(() => {
+    const seen = new Set<string>();
+    const out: TicketAttachmentMeta[] = [];
+    for (const row of editAttachments.data ?? []) {
+      if (seen.has(row.entity_type)) continue;
+      seen.add(row.entity_type);
+      out.push(row);
+    }
+    return out;
+  }, [editAttachments.data]);
 
   const attachmentLabel = (entityType: string) => {
     if (entityType === "ticket_receipt") return "Ticket document";
@@ -848,10 +1001,26 @@ function AllocationPage() {
       ]
     : [];
   const openTicketDocs = (ticket: Ticket, attachmentId?: string) => {
-    setViewerTicket(ticket);
-    const rows = queryClient.getQueryData<TicketAttachmentMeta[]>(["attachments", ticket.id]);
-    const found = attachmentId && rows ? toViewerDocs(rows).findIndex((d) => d.key === `att-${attachmentId}`) : -1;
-    setViewerIndex(found >= 0 ? found + LEADING_DOCS : 0);
+    // Fetch list first so we land on the chosen file (not merged/A4 at index 0).
+    void (async () => {
+      setViewerTicket(ticket);
+      try {
+        const rows =
+          queryClient.getQueryData<TicketAttachmentMeta[]>(["attachments", ticket.id]) ??
+          (await queryClient.fetchQuery({
+            queryKey: ["attachments", ticket.id],
+            queryFn: () =>
+              api<TicketAttachmentMeta[]>(`/attachments?entity_id=${ticket.id}`),
+          }));
+        const found =
+          attachmentId && rows
+            ? toViewerDocs(rows).findIndex((d) => d.key === `att-${attachmentId}`)
+            : -1;
+        setViewerIndex(found >= 0 ? found + LEADING_DOCS : attachmentId ? LEADING_DOCS : 0);
+      } catch {
+        setViewerIndex(0);
+      }
+    })();
   };
   const closeTicketDocs = () => {
     setViewerTicket(null);
@@ -935,22 +1104,27 @@ function AllocationPage() {
   async function uploadTicketDocs(ticketId: string, ticketFile: File | null, leaveFile: File | null) {
     // Sequential uploads so Ticket + Leave with identical bytes never race on storage_key,
     // and a single failure does not hide which document failed.
+    // API is idempotent: same sha256 → reuse; else soft-replace prior of that type.
+    const results: Array<{ kind: string; reused?: boolean; superseded?: number }> = [];
     if (ticketFile) {
       const fd = new FormData();
       fd.append("file", ticketFile);
-      await api(`/attachments?entity_type=ticket_receipt&entity_id=${ticketId}`, {
-        method: "POST",
-        body: fd,
-      });
+      const res = await api<{ reused?: boolean; superseded?: number }>(
+        `/attachments?entity_type=ticket_receipt&entity_id=${ticketId}`,
+        { method: "POST", body: fd }
+      );
+      results.push({ kind: "ticket", reused: res.reused, superseded: res.superseded });
     }
     if (leaveFile) {
       const fd = new FormData();
       fd.append("file", leaveFile);
-      await api(`/attachments?entity_type=leave_settlement&entity_id=${ticketId}`, {
-        method: "POST",
-        body: fd,
-      });
+      const res = await api<{ reused?: boolean; superseded?: number }>(
+        `/attachments?entity_type=leave_settlement&entity_id=${ticketId}`,
+        { method: "POST", body: fd }
+      );
+      results.push({ kind: "leave", reused: res.reused, superseded: res.superseded });
     }
+    return results;
   }
 
   const editTicketGap = Math.max(0, Number(editForm.ticket_cost) - Number(editForm.entitlement));
@@ -1069,7 +1243,12 @@ function AllocationPage() {
     }
     setEditForm((f) => ({ ...f, tenure_months: String(months), emi_amount: confirmTerms.emi }));
     setLoanConfirmOpen(false);
-    updateMutation.mutate({ tenureMonths: months, emiAmount: emiAmount ?? null });
+    // Preserve Save & WhatsApp opt-in through the loan confirm dialog.
+    updateMutation.mutate({
+      tenureMonths: months,
+      emiAmount: emiAmount ?? null,
+      notifyWhatsapp: Boolean(editForm.notify_whatsapp),
+    });
   };
 
   const deleteLinkedLoanMutation = useMutation({
@@ -1194,12 +1373,19 @@ function AllocationPage() {
         ? `Ticket ${data.ticket_code} created.`
         : "Allocation recorded.";
       const ticketId = String(data.ticket_id || data.id || "");
+      if (ticketId) setLastIssuedTicketId(ticketId);
       const waNumbers = parseWhatsAppNumbers(managerWhatsapp);
       let wa = data.whatsapp || {};
 
-      // Snapshot attach flags before upload clears pending File state (WA notify needs them).
-      const hadTicketDoc = Boolean(pendingTicketDoc);
-      const hadLeaveDoc = Boolean(pendingLeaveDoc);
+      // Snapshot pack flags before upload clears pending File state (WA notify needs them).
+      const includeMerged = waIncludeMerged;
+      const includeSlip = Boolean(waIncludeSlip || includeMerged);
+      const includeTicketDoc = Boolean(
+        (waIncludeTicketDoc || includeMerged) && pendingTicketDoc
+      );
+      const includeLeaveDoc = Boolean(
+        (waIncludeLeaveDoc || includeMerged) && pendingLeaveDoc
+      );
       // Persist Ticket / Leave settlement to MSSQL first, then notify so WA includes them.
       let uploadsOk = true;
       let hadPendingUploads = false;
@@ -1222,7 +1408,7 @@ function AllocationPage() {
       if (!notifyWa) {
         toast.success(
           "Sent for approval",
-          `${ticketMsg} Open Waiting for approval to Approve or Reject.`
+          `${ticketMsg} Use Send WhatsApp only below if you still want to notify.`
         );
         setPreview({ ...data, whatsapp: wa });
         queryClient.invalidateQueries({ queryKey: ["tickets"] });
@@ -1258,9 +1444,10 @@ function AllocationPage() {
                 manager_approval: managerApproval.trim() || undefined,
                 trip_type: tripType,
                 purpose: "issue",
-                wa_include_slip: true,
-                wa_include_ticket_doc: hadTicketDoc,
-                wa_include_leave_doc: hadLeaveDoc,
+                wa_include_slip: includeSlip,
+                wa_include_ticket_doc: includeTicketDoc,
+                wa_include_leave_doc: includeLeaveDoc,
+                wa_include_merged: includeMerged,
               },
             }
           );
@@ -1289,9 +1476,9 @@ function AllocationPage() {
         ? (wa.attachments_planned as unknown[]).length
         : 0;
       const packBits = [
-        "A4 slip",
-        hadTicketDoc ? "Ticket" : null,
-        hadLeaveDoc ? "Leave" : null,
+        includeSlip ? "A4 slip" : null,
+        includeTicketDoc ? "Ticket" : null,
+        includeLeaveDoc ? "Leave" : null,
       ].filter(Boolean);
       const attachPart =
         sentCount > 0
@@ -1428,26 +1615,29 @@ function AllocationPage() {
   const updateMutation = useMutation({
     mutationFn: (opts?: { tenureMonths?: number; emiAmount?: number | null; notifyWhatsapp?: boolean }) => {
       if (!editing) throw new Error("No ticket selected");
+      const fullEdit = editForm.edit_scope === "ticket_request";
       const originCode = editForm.origin_code.trim().toUpperCase();
       const destinationCode = editForm.destination_code.trim().toUpperCase();
-      if (!/^[A-Z]{3}$/.test(originCode) || !/^[A-Z]{3}$/.test(destinationCode)) {
-        throw new ApiError(400, "invalid_route", "Enter valid 3-letter airport codes.");
-      }
       const leaveStart = editForm.leave_start_date.trim();
       const leaveEnd = editForm.leave_end_date.trim();
-      if (Boolean(leaveStart) !== Boolean(leaveEnd)) {
-        throw new ApiError(
-          400,
-          "leave_window_incomplete",
-          "Enter both leave start and end dates, or clear both."
-        );
-      }
-      if (leaveStart && leaveEnd && leaveEnd < leaveStart) {
-        throw new ApiError(
-          400,
-          "leave_window_invalid",
-          "Leave end date cannot be before the leave start date."
-        );
+      if (fullEdit) {
+        if (!/^[A-Z]{3}$/.test(originCode) || !/^[A-Z]{3}$/.test(destinationCode)) {
+          throw new ApiError(400, "invalid_route", "Enter valid 3-letter airport codes.");
+        }
+        if (Boolean(leaveStart) !== Boolean(leaveEnd)) {
+          throw new ApiError(
+            400,
+            "leave_window_incomplete",
+            "Enter both leave start and end dates, or clear both."
+          );
+        }
+        if (leaveStart && leaveEnd && leaveEnd < leaveStart) {
+          throw new ApiError(
+            400,
+            "leave_window_invalid",
+            "Leave end date cannot be before the leave start date."
+          );
+        }
       }
       const isLoan = editForm.excess_handling === "CONVERT_TO_LOAN";
       const tenure = opts?.tenureMonths ?? Number(editForm.tenure_months);
@@ -1455,7 +1645,7 @@ function AllocationPage() {
         opts && "emiAmount" in opts
           ? opts.emiAmount ?? undefined
           : emiAmountFor({ months: editForm.tenure_months, emi: editForm.emi_amount });
-      if (isLoan && (!Number.isFinite(tenure) || tenure < 1)) {
+      if (fullEdit && isLoan && (!Number.isFinite(tenure) || tenure < 1)) {
         throw new ApiError(400, "invalid_loan_terms", "Enter a valid loan tenure in months.");
       }
       const notifyWa =
@@ -1463,6 +1653,28 @@ function AllocationPage() {
           ? opts.notifyWhatsapp
           : Boolean(editForm.notify_whatsapp);
       const waNumbers = parseWhatsAppNumbers(editForm.manager_whatsapp);
+      // Notes-only: freeze ticket fields from the loaded ticket (not mirrored form), so a
+      // prior Ticket-request edit cannot leak through after switching scope.
+      const handlingSrc = fullEdit
+        ? editForm.excess_handling
+        : editing.excess_handling === "LOAN"
+          ? "CONVERT_TO_LOAN"
+          : editing.excess_handling || "SELF_PAID";
+      const isLoanPut = handlingSrc === "CONVERT_TO_LOAN";
+      const hasTicketDoc =
+        Boolean(pendingTicketDoc) ||
+        (editAttachments.data ?? []).some((a) => a.entity_type === "ticket_receipt");
+      const hasLeaveDoc =
+        Boolean(pendingLeaveDoc) ||
+        (editAttachments.data ?? []).some((a) => a.entity_type === "leave_settlement");
+      const freezeOrigin = String(editing.origin_code || "").trim().toUpperCase();
+      const freezeDest = String(editing.destination_code || "").trim().toUpperCase();
+      const freezeLeaveStart = editing.leave_start_date
+        ? String(editing.leave_start_date).slice(0, 10)
+        : "";
+      const freezeLeaveEnd = editing.leave_end_date
+        ? String(editing.leave_end_date).slice(0, 10)
+        : "";
       // API resolves Reporting-to / employee master when typed managers are empty.
       return api<
         Ticket & {
@@ -1475,23 +1687,42 @@ function AllocationPage() {
         method: "PUT",
         headers: { "If-Match": String(editing.version) },
         body: {
-          travel_date: editForm.travel_date,
-          origin_code: originCode,
-          destination_code: destinationCode,
-          ticket_cost: Number(editForm.ticket_cost),
-          entitlement: Number(editForm.entitlement),
+          travel_date: fullEdit ? editForm.travel_date : String(editing.travel_date).slice(0, 10),
+          origin_code: fullEdit ? originCode : freezeOrigin,
+          destination_code: fullEdit ? destinationCode : freezeDest,
+          ticket_cost: fullEdit ? Number(editForm.ticket_cost) : Number(editing.ticket_cost),
+          entitlement: fullEdit ? Number(editForm.entitlement) : Number(editing.entitlement),
           // company_paid intentionally omitted — the settlement engine recomputes
           // company_paid/company_payout server-side (TicketUpdate field optional).
-          excess_handling: editForm.excess_handling,
-          tenure_months: isLoan ? tenure : null,
-          emi_amount: isLoan ? emiAmount ?? null : null,
-          leave_start_date: leaveStart || null,
-          leave_end_date: leaveEnd || null,
+          excess_handling: handlingSrc,
+          tenure_months: isLoanPut
+            ? fullEdit
+              ? tenure
+              : editing.tenure_months ?? null
+            : null,
+          emi_amount: isLoanPut
+            ? fullEdit
+              ? emiAmount ?? null
+              : editing.loan_repayment_basis === "emi" && editing.loan_emi != null
+                ? Number(editing.loan_emi)
+                : null
+            : null,
+          leave_start_date: fullEdit ? leaveStart || null : freezeLeaveStart || null,
+          leave_end_date: fullEdit ? leaveEnd || null : freezeLeaveEnd || null,
           notes: editForm.notes,
           manager_approval: editForm.manager_approval.trim() || undefined,
           manager_whatsapp_numbers: waNumbers,
           manager_whatsapp: waNumbers[0] || "",
           notify_whatsapp: notifyWa,
+          // Same gate as Issue: never ask the API to merge docs that are not on file.
+          wa_include_slip: Boolean(editForm.wa_include_slip || editForm.wa_include_merged),
+          wa_include_ticket_doc: Boolean(
+            (editForm.wa_include_ticket_doc || editForm.wa_include_merged) && hasTicketDoc
+          ),
+          wa_include_leave_doc: Boolean(
+            (editForm.wa_include_leave_doc || editForm.wa_include_merged) && hasLeaveDoc
+          ),
+          wa_include_merged: Boolean(editForm.wa_include_merged),
         },
       });
     },
@@ -1520,22 +1751,128 @@ function AllocationPage() {
             "Saved · WhatsApp off",
             `${base} Evolution is disabled — message was not sent.`
           );
+        } else if (wa.skipped === "no_changes") {
+          // Legacy API — should no longer appear after edit re-send fix.
+          toast.warning(
+            "Saved · WhatsApp skipped",
+            `${base} Server reported no changes. Use Save & WhatsApp again after refresh.`
+          );
         } else if (wa.error) {
           toast.warning("Saved · WhatsApp failed", String(wa.error));
+        } else if (wa.attempted === false && wa.skipped) {
+          toast.warning("Saved · WhatsApp not sent", `${base} ${String(wa.skipped)}`);
         } else {
-          toast.success(base);
+          toast.warning(
+            "Saved · WhatsApp unclear",
+            `${base} Check Settings → WhatsApp (Connected) and retry Save & WhatsApp.`
+          );
         }
       } else {
         toast.success("Saved", `${base} No WhatsApp sent.`);
       }
       setLoanConfirmOpen(false);
-      setEditing(null);
+      // Keep edit open so the attachment list stays visible (no auto DocumentViewer).
+      if (editing?.id) {
+        setEditing({
+          ...(editing as Ticket),
+          ...data,
+          id: String(data.id || editing.id),
+          version: Number(data.version ?? editing.version ?? 1),
+        });
+        void queryClient.invalidateQueries({ queryKey: ["attachments", editing.id] });
+      } else {
+        setEditing(null);
+      }
       queryClient.invalidateQueries({ queryKey: ["tickets"] });
       queryClient.invalidateQueries({ queryKey: ["loans"] });
       invalidateDashboardData(queryClient);
       queryClient.invalidateQueries({ queryKey: ["wa-events"] });
     },
     onError: (err) => toast.error("Update failed", errorMessage(err)),
+  });
+
+  /** Send WhatsApp pack only — no ticket PUT/issue, no loan confirm. Works on edit or after Save ticket. */
+  const sendWhatsAppOnlyMutation = useMutation({
+    mutationFn: async () => {
+      const ticketId = editing?.id || lastIssuedTicketId;
+      if (!ticketId) {
+        throw new ApiError(
+          400,
+          "ticket_required",
+          "Save the ticket first, then use Send WhatsApp only."
+        );
+      }
+      const onEdit = Boolean(editing?.id);
+      const canNotify = onEdit ? editCanNotifyWhatsapp : canNotifyWhatsapp;
+      if (!canNotify) {
+        throw new ApiError(
+          400,
+          "manager_whatsapp_required",
+          "No WhatsApp recipients — set Reporting-to / Settings lists or type a number."
+        );
+      }
+      const typed = onEdit
+        ? parseWhatsAppNumbers(editForm.manager_whatsapp)
+        : parseWhatsAppNumbers(managerWhatsapp);
+      const fanout = onEdit ? editPlannedFanout : plannedFanout;
+      const recipients = (typed.length ? typed : fanout).slice(
+        0,
+        WhatsAppClickToChatLimits.MAX_RECIPIENTS
+      );
+      const hasTicketDoc = onEdit
+        ? Boolean(pendingTicketDoc) ||
+          (editAttachments.data ?? []).some((a) => a.entity_type === "ticket_receipt")
+        : Boolean(pendingTicketDoc) || Boolean(lastIssuedTicketId);
+      const hasLeaveDoc = onEdit
+        ? Boolean(pendingLeaveDoc) ||
+          (editAttachments.data ?? []).some((a) => a.entity_type === "leave_settlement")
+        : Boolean(pendingLeaveDoc) || Boolean(lastIssuedTicketId);
+      return api<{ whatsapp?: Record<string, unknown> }>(`/tickets/${ticketId}/whatsapp-notify`, {
+        method: "POST",
+        body: {
+          manager_whatsapp: recipients[0] || "",
+          manager_whatsapp_numbers: recipients,
+          manager_approval: onEdit
+            ? editForm.manager_approval.trim() || undefined
+            : managerApproval.trim() || undefined,
+          trip_type: onEdit ? undefined : tripType,
+          purpose: onEdit ? "update" : "issue",
+          wa_include_slip: Boolean(waIncludeSlip || waIncludeMerged),
+          wa_include_ticket_doc: Boolean(
+            (waIncludeTicketDoc || waIncludeMerged) && hasTicketDoc
+          ),
+          wa_include_leave_doc: Boolean(
+            (waIncludeLeaveDoc || waIncludeMerged) && hasLeaveDoc
+          ),
+          wa_include_merged: Boolean(waIncludeMerged),
+        },
+      });
+    },
+    onSuccess: (data) => {
+      const wa = data.whatsapp || {};
+      const fallback = (editing ? editPlannedFanout : plannedFanout).join(",");
+      const toLabel = formatWhatsAppDisplayList(
+        String((wa.recipients as string[] | undefined)?.join(",") || wa.to || fallback)
+      );
+      if (wa.sent && wa.pdf_attached) {
+        toast.success("WhatsApp + PDF sent", `Sent to ${toLabel}.`);
+      } else if (wa.sent) {
+        toast.success("WhatsApp sent", toLabel ? `Sent to ${toLabel}.` : "Message sent.");
+      } else if (wa.queued) {
+        toast.warning("WhatsApp queued", String(wa.error || "Queued for retry."));
+      } else if (wa.skipped === "evolution_disabled") {
+        toast.warning("WhatsApp off", "Evolution is disabled — message was not sent.");
+      } else if (wa.error) {
+        toast.warning("WhatsApp failed", String(wa.error));
+      } else {
+        toast.warning(
+          "WhatsApp unclear",
+          "Check Settings → WhatsApp (Connected), then try Send WhatsApp again."
+        );
+      }
+      queryClient.invalidateQueries({ queryKey: ["wa-events"] });
+    },
+    onError: (err) => toast.error("WhatsApp send failed", errorMessage(err)),
   });
 
   const deleteMutation = useMutation({
@@ -1579,23 +1916,92 @@ function AllocationPage() {
     });
   };
 
-  const entitlement = preview ? Number(preview.final_entitlement_amount ?? 0) : 0;
-  const availableFunds = preview
+  // Edit open: soft-load accrual detail only. Settlement/Entitlement stay on the
+  // issued snapshot until Calculate (editUseLiveEntitlement) — never auto-flip loan.
+  useEffect(() => {
+    if (!editing?.id || !employeeId) return;
+    const timer = window.setTimeout(() => runPreview(), 0);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when switching the ticket under edit
+  }, [editing?.id, employeeId]);
+
+  const requested = Number(amount) || 0;
+  const liveEntitlement = preview ? Number(preview.final_entitlement_amount ?? 0) : 0;
+  const liveFunds = preview
     ? Number(preview.total_available_funds ?? preview.final_entitlement_amount ?? 0)
     : 0;
-  const requested = Number(amount) || 0;
+  // Issued pot + current fare/option — Loan/Company/Employee stay correct on Edit.
+  const pinnedDesk = editing
+    ? editSettlementDesk(editing, requested || null, excessOption || null)
+    : null;
+  const pinIssuedMoney = Boolean(editing && !editUseLiveEntitlement && pinnedDesk);
+  const entitlement = pinIssuedMoney ? pinnedDesk!.availableFund : liveEntitlement;
+  const availableFunds = pinIssuedMoney ? pinnedDesk!.availableFund : liveFunds;
+  // Settlement desk: pinned issued pot while editing; live preview only after Calculate.
+  const desk = pinIssuedMoney
+    ? pinnedDesk!
+    : settlementKpis(requested, availableFunds, excessOption as never);
+
+  // Mirror on-screen Ticket request into editForm so Save / loan confirm / PUT stay consistent.
+  // entitlement field = pot draw (desk.deduction), never the live remaining balance.
+  useEffect(() => {
+    if (!editing) return;
+    const leaveS = tripType === "ROUND_TRIP" ? leaveStart : "";
+    const leaveE = tripType === "ROUND_TRIP" ? leaveEnd : "";
+    setEditForm((f) => ({
+      ...f,
+      travel_date: travelDate,
+      origin_code: origin,
+      destination_code: destination,
+      ticket_cost: amount,
+      entitlement: String(desk.deduction),
+      excess_handling: excessOption || f.excess_handling || "SELF_PAID",
+      tenure_months: tenure,
+      emi_amount: tenureEmi,
+      leave_start_date: leaveS,
+      leave_end_date: leaveE,
+      notes,
+      manager_approval: managerApproval,
+      manager_whatsapp: managerWhatsapp,
+      wa_include_slip: waIncludeSlip,
+      wa_include_ticket_doc: waIncludeTicketDoc,
+      wa_include_leave_doc: waIncludeLeaveDoc,
+      wa_include_merged: waIncludeMerged,
+    }));
+  }, [
+    editing,
+    travelDate,
+    origin,
+    destination,
+    amount,
+    desk.deduction,
+    excessOption,
+    tenure,
+    tenureEmi,
+    tripType,
+    leaveStart,
+    leaveEnd,
+    notes,
+    managerApproval,
+    managerWhatsapp,
+    waIncludeSlip,
+    waIncludeTicketDoc,
+    waIncludeLeaveDoc,
+    waIncludeMerged,
+  ]);
+
+  const screenNotesOnly = Boolean(editing && editForm.edit_scope === "notes");
   /** Fare − pot (drives option availability / loan principal). */
   const ticketGap = Math.max(0, requested - entitlement);
   const fullSelfPaid = excessOption === FULL_SELF_PAID;
   const makeLoanOpt = excessOption === "CONVERT_TO_LOAN";
   const companyPaidOpt = excessOption === "COMPANY_PAID";
   const entitlementAmountOpt = excessOption === "ENTITLEMENT_AMOUNT";
-  const needsSettlement = Boolean(preview && requested > 0 && ticketGap > 0);
+  // Show settlement options when we have a fare and a gap (pinned edit needs no preview).
+  const needsSettlement = Boolean(requested > 0 && ticketGap > 0 && (preview || pinIssuedMoney));
   const entitlementOptionAvailable = availableFunds > 0 || entitlement > 0;
   /** Company top-up when pot does not cover the fare (Entitlement amount). */
   const companyTopUp = Math.max(0, requested - availableFunds);
-  // Settlement desk money — shared port of the backend settle rules (ticket-money.ts).
-  const desk = settlementKpis(requested, availableFunds, excessOption as never);
   // Settlement "Loan" KPI (renamed from Excess): Make loan → fare − pot; else 0.
   const loanKpi = desk.excess;
   // Within balance (no gap): pot covers the fare → Company pays 0 (Net = deduction only).
@@ -1634,6 +2040,8 @@ function AllocationPage() {
   ]);
 
   useEffect(() => {
+    // Never auto-rewrite a saved settlement on Edit (loan / company paid / etc.).
+    if (editing) return;
     if (!preview || requested <= 0) return;
     if (ticketGap <= 0) return;
     // Industry default (QuickHCM / Bayzat): when ticket exceeds entitlement and HR
@@ -1641,13 +2049,15 @@ function AllocationPage() {
     if (!excessOption) {
       setExcessOption("SELF_PAID");
     }
-  }, [preview, requested, ticketGap, excessOption]);
+  }, [editing, preview, requested, ticketGap, excessOption]);
 
   useEffect(() => {
+    // Edit: keep ENTITLEMENT_AMOUNT if the operator left it — do not force Self paid.
+    if (editing) return;
     if (excessOption !== "ENTITLEMENT_AMOUNT") return;
     if (entitlementOptionAvailable) return;
     setExcessOption("SELF_PAID");
-  }, [entitlementOptionAvailable, excessOption]);
+  }, [editing, entitlementOptionAvailable, excessOption]);
 
   const issue = (opts: { notifyWhatsapp: boolean }) => {
     const amt = Number(amount);
@@ -1764,13 +2174,19 @@ function AllocationPage() {
       ess_request_id:
         essLinkable && essRequest.data?.employee_id === employeeId ? essId : undefined,
       notify_whatsapp: opts.notifyWhatsapp,
-      // Defer WA until optional ticket/leave files finish uploading.
+      // Defer WA until optional ticket/leave files finish uploading (when selected for the pack).
       defer_whatsapp: Boolean(
-        opts.notifyWhatsapp && (pendingTicketDoc || pendingLeaveDoc)
+        opts.notifyWhatsapp &&
+          ((waIncludeTicketDoc && pendingTicketDoc) || (waIncludeLeaveDoc && pendingLeaveDoc))
       ),
-      wa_include_slip: true,
-      wa_include_ticket_doc: Boolean(pendingTicketDoc),
-      wa_include_leave_doc: Boolean(pendingLeaveDoc),
+      wa_include_slip: Boolean(waIncludeSlip || waIncludeMerged),
+      wa_include_ticket_doc: Boolean(
+        (waIncludeTicketDoc || waIncludeMerged) && pendingTicketDoc
+      ),
+      wa_include_leave_doc: Boolean(
+        (waIncludeLeaveDoc || waIncludeMerged) && pendingLeaveDoc
+      ),
+      wa_include_merged: Boolean(waIncludeMerged),
     });
   };
 
@@ -1933,7 +2349,7 @@ function AllocationPage() {
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Link
-              href="/allocation/whatsapp/"
+              href="/settings/#allocation-whatsapp-settings"
               className="inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--color-border)] px-3 text-sm hover:bg-[var(--color-secondary)]"
               data-testid="link-allocation-whatsapp"
             >
@@ -1984,21 +2400,98 @@ function AllocationPage() {
       ) : null}
 
       <div className="grid gap-4 xl:grid-cols-5">
-        <Card className="xl:col-span-2">
+        <div ref={ticketRequestRef} className="xl:col-span-2" data-testid="panel-ticket-request">
+        <Card className="h-full">
           <CardHeader>
-            <CardTitle>Ticket request</CardTitle>
-            <CardDescription>Select an employee to auto-calculate entitlement</CardDescription>
+            <CardTitle>{editing ? "Edit ticket request" : "Ticket request"}</CardTitle>
+            <CardDescription>
+              {editing
+                ? `${editing.ticket_code || editing.id.slice(0, 8)} · ${ticketWorkflowStatusLabel(editing.status)} — edit on this screen`
+                : "Select an employee to auto-calculate entitlement"}
+            </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
+            {editing ? (
+              <div
+                className="space-y-2 rounded-[var(--radius-md)] border border-[var(--color-primary)] bg-[var(--color-primary-muted)] p-3"
+                data-testid="banner-screen-edit"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold">
+                      Editing {editing.ticket_code || `#${editing.ticket_number ?? editing.id.slice(0, 8)}`}
+                    </p>
+                    <p className="text-[11px] text-[var(--color-muted-foreground)]">
+                      Entitlement, fare check, and WhatsApp stay on this screen. Choose full Ticket
+                      request edit or Notes only.
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    data-testid="btn-cancel-screen-edit"
+                    onClick={cancelScreenEdit}
+                  >
+                    Cancel edit
+                  </Button>
+                </div>
+                <div
+                  className="flex flex-wrap gap-2"
+                  role="group"
+                  aria-label="Edit scope"
+                  data-testid="panel-screen-edit-scope"
+                >
+                  {(
+                    [
+                      {
+                        id: "ticket_request" as const,
+                        label: "Ticket request",
+                        hint: "Full edit — dates, route, fare, settlement, leave",
+                      },
+                      {
+                        id: "notes" as const,
+                        label: "Notes only",
+                        hint: "Lock ticket fields; notes, documents, WhatsApp",
+                      },
+                    ] as const
+                  ).map((opt) => {
+                    const on = editForm.edit_scope === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={on}
+                        data-testid={`screen-edit-scope-${opt.id}`}
+                        onClick={() => setEditForm((f) => ({ ...f, edit_scope: opt.id }))}
+                        className={cn(
+                          "min-w-[9rem] flex-1 rounded-[var(--radius-md)] border px-2.5 py-1.5 text-start transition-colors cursor-pointer",
+                          on
+                            ? "border-[var(--color-primary)] bg-[var(--color-card)]"
+                            : "border-[var(--color-border)] bg-[var(--color-card)]/70 hover:border-[var(--color-input-hover)]"
+                        )}
+                      >
+                        <span className="block text-xs font-semibold">{opt.label}</span>
+                        <span className="block text-[10px] text-[var(--color-muted-foreground)]">
+                          {opt.hint}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
             <Field label="Employee">
               <EmployeeCombobox
                 employees={employees.data ?? []}
                 value={employeeId}
                 data-testid="select-employee"
                 placeholder="Type name — e.g. A for names starting with A…"
+                disabled={Boolean(editing)}
                 onChange={(id) => {
                   setEmployeeId(id);
                   setPreview(null);
+                  setLastIssuedTicketId(null);
                 }}
               />
             </Field>
@@ -2053,6 +2546,7 @@ function AllocationPage() {
                   type="date"
                   value={travelDate}
                   data-testid="input-travel-date"
+                  disabled={screenNotesOnly}
                   onChange={(e) => {
                     const next = e.target.value;
                     // Leave start follows the travel date until the user sets it apart.
@@ -2069,8 +2563,14 @@ function AllocationPage() {
                   placeholder="0.00"
                   value={amount}
                   data-testid="input-ticket-amount"
+                  disabled={screenNotesOnly}
                   onChange={(e) => setAmount(e.target.value)}
-                  onBlur={() => runPreview()}
+                  onBlur={() => {
+                    // Edit + pinned: fare already drives local Settlement KPIs — do not
+                    // swap in the depleted live pot until Calculate entitlement.
+                    if (editing && !editUseLiveEntitlement) return;
+                    runPreview();
+                  }}
                 />
               </Field>
               <Field label="Origin">
@@ -2078,6 +2578,7 @@ function AllocationPage() {
                   value={origin}
                   data-testid="input-origin"
                   placeholder="Search DXB, Dubai, Kochi…"
+                  disabled={screenNotesOnly}
                   onChange={setOrigin}
                 />
               </Field>
@@ -2086,6 +2587,7 @@ function AllocationPage() {
                   value={destination}
                   data-testid="input-destination"
                   placeholder="Search COK, Delhi, Lahore…"
+                  disabled={screenNotesOnly}
                   onChange={setDestination}
                 />
               </Field>
@@ -2099,6 +2601,7 @@ function AllocationPage() {
                 <Select
                   value={tripType}
                   data-testid="select-trip-type"
+                  disabled={screenNotesOnly}
                   onChange={(e) => {
                     const next = e.target.value === "ONE_WAY" ? "ONE_WAY" : "ROUND_TRIP";
                     setTripType(next);
@@ -2122,6 +2625,7 @@ function AllocationPage() {
                         type="date"
                         value={leaveStart}
                         data-testid="input-leave-start-date"
+                        disabled={screenNotesOnly}
                         aria-invalid={Boolean(leaveWindow.error)}
                         onChange={(e) => setLeaveStart(e.target.value)}
                       />
@@ -2132,6 +2636,7 @@ function AllocationPage() {
                         value={leaveEnd}
                         min={leaveStart || undefined}
                         data-testid="input-leave-end-date"
+                        disabled={screenNotesOnly}
                         aria-invalid={Boolean(leaveWindow.error)}
                         onChange={(e) => setLeaveEnd(e.target.value)}
                       />
@@ -2195,7 +2700,11 @@ function AllocationPage() {
               className="w-full"
               data-testid="btn-calculate-entitlement"
               disabled={!employeeId || previewMutation.isPending}
-              onClick={() => runPreview()}
+              onClick={() => {
+                // Explicit operator action — unlock live pot for Edit Settlement cards.
+                if (editing) setEditUseLiveEntitlement(true);
+                runPreview();
+              }}
             >
               {previewMutation.isPending ? (
                 <Loader2 size={15} className="animate-spin" />
@@ -2206,9 +2715,10 @@ function AllocationPage() {
             </Button>
           </CardContent>
         </Card>
+        </div>
 
         <div className="xl:col-span-3">
-          {preview ? (
+          {preview || pinIssuedMoney ? (
             <div
               className="space-y-4 animate-[slide-up_0.3s_cubic-bezier(0.16,1,0.3,1)]"
               data-testid="panel-allocation-summary"
@@ -2222,11 +2732,12 @@ function AllocationPage() {
                   Airfare entitlement
                 </p>
                 <p className="mt-1 text-4xl font-extrabold tracking-tight" data-testid="entitlement-preview">
-                  {money(preview.final_entitlement_amount)}
+                  {money(pinIssuedMoney ? entitlement : preview?.final_entitlement_amount)}
                 </p>
                 <p className="mt-1 text-sm opacity-85">
-                  {titleCase(String(preview.scenario ?? ""))} · rate source:{" "}
-                  {titleCase(String(preview.rate_source ?? ""))}
+                  {pinIssuedMoney
+                    ? "Issued settlement pot — Loan and Settlement stay as saved until you recalculate"
+                    : `${titleCase(String(preview?.scenario ?? ""))} · rate source: ${titleCase(String(preview?.rate_source ?? ""))}`}
                 </p>
                 <p className="mt-1 text-xs opacity-80" data-testid="preview-trip-type">
                   {tripType === "ROUND_TRIP"
@@ -2239,6 +2750,7 @@ function AllocationPage() {
                           ? t("alloc.trip.returnBack")
                           : "One way"}
                 </p>
+                {preview ? (
                 <div className="mt-4 flex flex-wrap gap-2">
                   {[
                     ["Per-day rate", num(preview.per_day_rate)],
@@ -2256,8 +2768,10 @@ function AllocationPage() {
                     </div>
                   ))}
                 </div>
+                ) : null}
               </div>
 
+              {preview ? (
               <Card>
                 <CardContent className="grid grid-cols-2 gap-x-6 gap-y-2.5 p-4 sm:grid-cols-3">
                   {[
@@ -2347,14 +2861,19 @@ function AllocationPage() {
                   ))}
                 </CardContent>
               </Card>
+              ) : null}
 
                 <Card data-testid="panel-settlement">
                   <CardHeader>
                     <CardTitle>Settlement</CardTitle>
                     <CardDescription>
-                      {requested > 0
-                        ? `Ticket ${money(requested)} vs entitlement ${money(entitlement)}`
-                        : `Enter the ticket amount — entitlement available ${money(entitlement)}`}
+                      {pinIssuedMoney
+                        ? `Issued snapshot — Ticket ${money(requested)} vs pot ${money(entitlement)}${
+                            makeLoanOpt ? " · Loan unchanged until you change fare or option" : ""
+                          }`
+                        : requested > 0
+                          ? `Ticket ${money(requested)} vs entitlement ${money(entitlement)}`
+                          : `Enter the ticket amount — entitlement available ${money(entitlement)}`}
                     </CardDescription>
                   </CardHeader>
                   <CardContent className="space-y-3">
@@ -2454,7 +2973,7 @@ function AllocationPage() {
                         {EXCESS_OPTIONS.map(({ value, label, icon: Icon, blurb }) => {
                           const noBalance =
                             value === "ENTITLEMENT_AMOUNT" && !entitlementOptionAvailable;
-                          const disabled = noBalance;
+                          const disabled = noBalance || screenNotesOnly;
                           const selected = excessOption === value && !disabled;
                           return (
                             <button
@@ -2522,7 +3041,7 @@ function AllocationPage() {
                       />
                     ) : null}
 
-                    {needsSettlement && preview.emi != null ? (
+                    {needsSettlement && preview?.emi != null ? (
                       <p
                         className="rounded-[var(--radius-sm)] bg-[var(--color-warning-muted)] px-3 py-2 text-sm font-semibold text-[var(--color-warning-emphasis)]"
                         data-testid="alloc-emi-preview"
@@ -2561,7 +3080,12 @@ function AllocationPage() {
                             {t("alloc.sameDay.body")}
                           </p>
                         </div>
-                        <Button size="sm" variant="outline" onClick={() => openEdit(sameDayTicket)}>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          data-testid="btn-edit-same-day-here"
+                          onClick={() => openEdit(sameDayTicket)}
+                        >
                           <Pencil size={14} /> {t("alloc.sameDay.open")}
                         </Button>
                       </div>
@@ -2586,7 +3110,12 @@ function AllocationPage() {
                             {t("alloc.laterTicket.body")}
                           </p>
                         </div>
-                        <Button size="sm" variant="outline" onClick={() => openEdit(laterTicket)}>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          data-testid="btn-edit-later-ticket-here"
+                          onClick={() => openEdit(laterTicket)}
+                        >
                           <Pencil size={14} /> {t("alloc.sameDay.open")}
                         </Button>
                       </div>
@@ -2883,88 +3412,564 @@ function AllocationPage() {
                           Attach documents (optional)
                         </p>
                         <p className="text-[11px] text-[var(--color-muted-foreground)]">
-                          WhatsApp always sends the A4 slip. Attach a ticket or leave file only if you
-                          want it merged into that same PDF.
+                          {editing
+                            ? "Files upload to this ticket immediately. Tick which parts join the WhatsApp pack on Save & WhatsApp."
+                            : "Choose files below, then tick which parts join the WhatsApp pack when you Issue & WhatsApp."}
                         </p>
                       </div>
                       <div className="grid gap-3 sm:grid-cols-2">
                         <Field label="Ticket document" hint="PDF or image — optional">
                           <Input
+                            ref={issueTicketFileRef}
                             type="file"
                             accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/*"
                             data-testid="input-issue-ticket-receipt"
-                            onChange={(e) => setPendingTicketDoc(acceptPickedFile(e.target))}
+                            onChange={(e) => {
+                              const file = acceptPickedFile(e.target);
+                              e.target.value = "";
+                              if (!file) return;
+                              if (editing) {
+                                if (attachBusy) return;
+                                setAttachBusy(true);
+                                void uploadTicketDocs(editing.id, file, null)
+                                  .then(async (results) => {
+                                    setWaIncludeTicketDoc(true);
+                                    await queryClient.invalidateQueries({
+                                      queryKey: ["attachments", editing.id],
+                                    });
+                                    const r = results[0];
+                                    toast.success(
+                                      r?.reused
+                                        ? "Already on file"
+                                        : r?.superseded
+                                          ? "Ticket document replaced"
+                                          : "Ticket document saved",
+                                      file.name
+                                    );
+                                  })
+                                  .catch((err) =>
+                                    toast.error("Upload failed", errorMessage(err))
+                                  )
+                                  .finally(() => setAttachBusy(false));
+                                return;
+                              }
+                              setPendingTicketDoc(file);
+                              setWaIncludeTicketDoc(true);
+                            }}
                           />
                           {pendingTicketDoc ? (
-                            <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-[var(--color-muted-foreground)]">
-                              <span className="min-w-0 truncate" data-testid="wa-attach-ticket-ready">
-                                {pendingTicketDoc.name} ({formatBytes(pendingTicketDoc.size)})
-                              </span>
-                              <span className="flex shrink-0 items-center gap-1">
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="ghost"
-                                  className="h-7 px-2"
-                                  data-testid="btn-preview-issue-ticket"
-                                  onClick={() => setPendingViewerIndex(0)}
-                                >
-                                  <Eye size={13} /> {t("alloc.docs.view")}
-                                </Button>
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="ghost"
-                                  className="h-7 px-2 text-[var(--color-destructive)]"
-                                  data-testid="btn-clear-issue-ticket"
-                                  onClick={() => setPendingTicketDoc(null)}
-                                >
-                                  <Trash2 size={13} /> {t("viewer.remove")}
-                                </Button>
-                              </span>
-                            </div>
+                            <p
+                              className="mt-1 truncate text-[11px] text-[var(--color-muted-foreground)]"
+                              data-testid="wa-attach-ticket-ready"
+                            >
+                              Ready: {pendingTicketDoc.name} ({formatBytes(pendingTicketDoc.size)}) —
+                              tick it in the WhatsApp pack below.
+                            </p>
                           ) : null}
                         </Field>
                         <Field label="Leave settlement" hint="PDF or image — optional">
                           <Input
+                            ref={issueLeaveFileRef}
                             type="file"
                             accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/*"
                             data-testid="input-issue-leave-settlement"
-                            onChange={(e) => setPendingLeaveDoc(acceptPickedFile(e.target))}
+                            onChange={(e) => {
+                              const file = acceptPickedFile(e.target);
+                              e.target.value = "";
+                              if (!file) return;
+                              if (editing) {
+                                if (attachBusy) return;
+                                setAttachBusy(true);
+                                void uploadTicketDocs(editing.id, null, file)
+                                  .then(async (results) => {
+                                    setWaIncludeLeaveDoc(true);
+                                    await queryClient.invalidateQueries({
+                                      queryKey: ["attachments", editing.id],
+                                    });
+                                    const r = results[0];
+                                    toast.success(
+                                      r?.reused
+                                        ? "Already on file"
+                                        : r?.superseded
+                                          ? "Leave settlement replaced"
+                                          : "Leave settlement saved",
+                                      file.name
+                                    );
+                                  })
+                                  .catch((err) =>
+                                    toast.error("Upload failed", errorMessage(err))
+                                  )
+                                  .finally(() => setAttachBusy(false));
+                                return;
+                              }
+                              setPendingLeaveDoc(file);
+                              setWaIncludeLeaveDoc(true);
+                            }}
                           />
                           {pendingLeaveDoc ? (
-                            <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-[var(--color-muted-foreground)]">
-                              <span className="min-w-0 truncate" data-testid="wa-attach-leave-ready">
-                                {pendingLeaveDoc.name} ({formatBytes(pendingLeaveDoc.size)})
-                              </span>
-                              <span className="flex shrink-0 items-center gap-1">
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="ghost"
-                                  className="h-7 px-2"
-                                  data-testid="btn-preview-issue-leave"
-                                  onClick={() => setPendingViewerIndex(pendingTicketDoc ? 1 : 0)}
-                                >
-                                  <Eye size={13} /> {t("alloc.docs.view")}
-                                </Button>
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="ghost"
-                                  className="h-7 px-2 text-[var(--color-destructive)]"
-                                  data-testid="btn-clear-issue-leave"
-                                  onClick={() => setPendingLeaveDoc(null)}
-                                >
-                                  <Trash2 size={13} /> {t("viewer.remove")}
-                                </Button>
-                              </span>
-                            </div>
+                            <p
+                              className="mt-1 truncate text-[11px] text-[var(--color-muted-foreground)]"
+                              data-testid="wa-attach-leave-ready"
+                            >
+                              Ready: {pendingLeaveDoc.name} ({formatBytes(pendingLeaveDoc.size)}) —
+                              tick it in the WhatsApp pack below.
+                            </p>
                           ) : null}
                         </Field>
                       </div>
+                      {(() => {
+                        const hasTicketDoc =
+                          Boolean(pendingTicketDoc) ||
+                          Boolean(
+                            editing &&
+                              (editAttachments.data ?? []).some(
+                                (a) => a.entity_type === "ticket_receipt"
+                              )
+                          );
+                        const hasLeaveDoc =
+                          Boolean(pendingLeaveDoc) ||
+                          Boolean(
+                            editing &&
+                              (editAttachments.data ?? []).some(
+                                (a) => a.entity_type === "leave_settlement"
+                              )
+                          );
+                        const packMerged = Boolean(waIncludeMerged);
+                        const packTicket = Boolean(
+                          (waIncludeTicketDoc || packMerged) && hasTicketDoc
+                        );
+                        const packLeave = Boolean(
+                          (waIncludeLeaveDoc || packMerged) && hasLeaveDoc
+                        );
+                        const packSlip = Boolean(waIncludeSlip || packMerged);
+                        const packCount = packMerged
+                          ? 1
+                          : [packSlip, packTicket, packLeave].filter(Boolean).length;
+                        const ticketCode =
+                          editing?.ticket_number ||
+                          lastIssuedTicketId?.slice(0, 8) ||
+                          "allocation";
+                        const packName = allocationWaPackFilename(String(ticketCode), {
+                          slip: packSlip,
+                          ticket: packTicket,
+                          leave: packLeave,
+                          merged: packMerged,
+                        });
+                        const packOrder: Record<string, number> = {
+                          ticket: 0,
+                          ticket_receipt: 1,
+                          leave_settlement: 2,
+                        };
+                        const onFileRows = [...latestEditAttachments].sort(
+                          (a, b) =>
+                            (packOrder[a.entity_type] ?? 9) - (packOrder[b.entity_type] ?? 9)
+                        );
+                        type PackRow = {
+                          key: string;
+                          entityType: string;
+                          label: string;
+                          detail: string;
+                          checked: boolean;
+                          disabled: boolean;
+                          onToggle: (on: boolean) => void;
+                          attachment?: TicketAttachmentMeta;
+                          pending?: "ticket" | "leave";
+                          isMerged?: boolean;
+                        };
+                        const toggleMerged = (on: boolean) => {
+                          setWaIncludeMerged(on);
+                          if (on) {
+                            setWaIncludeSlip(true);
+                            if (hasTicketDoc) setWaIncludeTicketDoc(true);
+                            if (hasLeaveDoc) setWaIncludeLeaveDoc(true);
+                          }
+                        };
+                        const togglePart =
+                          (
+                            setter: (v: boolean) => void
+                          ): ((on: boolean) => void) =>
+                          (on) => {
+                            setter(on);
+                            if (!on) setWaIncludeMerged(false);
+                          };
+                        const rows: PackRow[] = [];
+                        rows.push({
+                          key: "virtual-merged",
+                          entityType: "merged",
+                          label: t("alloc.docs.merged"),
+                          detail: editing
+                            ? `airfare-documents-${editing.employee_code || editing.id.slice(0, 8)}.pdf · A4 + Ticket + Leave`
+                            : "A4 + Ticket + Leave in one PDF",
+                          checked: packMerged,
+                          disabled: false,
+                          onToggle: toggleMerged,
+                          isMerged: true,
+                        });
+                        {
+                          const a4 = onFileRows.find((a) => a.entity_type === "ticket");
+                          rows.push({
+                            key: a4?.id || "virtual-a4",
+                            entityType: "ticket",
+                            label: "A4 allocation slip",
+                            detail: a4
+                              ? `${a4.original_name} (${formatBytes(a4.size_bytes)}) · regenerated on send`
+                              : editing
+                                ? "Regenerated on send"
+                                : "Generated on issue",
+                            checked: packSlip,
+                            disabled: packMerged,
+                            onToggle: togglePart(setWaIncludeSlip),
+                            attachment: a4,
+                          });
+                        }
+                        if (hasTicketDoc || pendingTicketDoc) {
+                          const row = onFileRows.find((a) => a.entity_type === "ticket_receipt");
+                          rows.push({
+                            key: row?.id || "pending-ticket",
+                            entityType: "ticket_receipt",
+                            label: "Ticket document",
+                            detail: pendingTicketDoc
+                              ? `${pendingTicketDoc.name} (${formatBytes(pendingTicketDoc.size)})`
+                              : row
+                                ? `${row.original_name} (${formatBytes(row.size_bytes)})`
+                                : "On file",
+                            checked: packTicket,
+                            disabled: !hasTicketDoc || packMerged,
+                            onToggle: togglePart(setWaIncludeTicketDoc),
+                            attachment: row,
+                            pending: pendingTicketDoc && !row ? "ticket" : undefined,
+                          });
+                        }
+                        if (hasLeaveDoc || pendingLeaveDoc) {
+                          const row = onFileRows.find((a) => a.entity_type === "leave_settlement");
+                          rows.push({
+                            key: row?.id || "pending-leave",
+                            entityType: "leave_settlement",
+                            label: "Leave settlement",
+                            detail: pendingLeaveDoc
+                              ? `${pendingLeaveDoc.name} (${formatBytes(pendingLeaveDoc.size)})`
+                              : row
+                                ? `${row.original_name} (${formatBytes(row.size_bytes)})`
+                                : "On file",
+                            checked: packLeave,
+                            disabled: !hasLeaveDoc || packMerged,
+                            onToggle: togglePart(setWaIncludeLeaveDoc),
+                            attachment: row,
+                            pending: pendingLeaveDoc && !row ? "leave" : undefined,
+                          });
+                        }
+                        return (
+                      <div
+                        className="space-y-2 rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-muted)] p-3"
+                        data-testid="panel-issue-wa-pack"
+                      >
+                        <p className="text-xs font-semibold text-[var(--color-foreground)]">
+                          WhatsApp pack — tick documents to send
+                        </p>
+                        <p className="text-[11px] text-[var(--color-muted-foreground)]">
+                          Merged = all docs as one PDF. Or tick one type for that name; two types →
+                          All-Documents. Unticked stays on file.
+                        </p>
+                        {rows.length > 0 ? (
+                          <ul
+                            className="space-y-1.5 text-xs"
+                            data-testid="list-screen-edit-attachments"
+                            role="group"
+                            aria-label="WhatsApp pack documents"
+                          >
+                            {rows.map((r) => (
+                              <li
+                                key={r.key}
+                                className={cn(
+                                  "flex flex-wrap items-center gap-2 rounded-[var(--radius-sm)] border bg-white px-2 py-2",
+                                  r.checked
+                                    ? "border-[var(--color-primary)]/40"
+                                    : "border-[var(--color-border)]",
+                                  r.disabled && "opacity-50"
+                                )}
+                                dir="ltr"
+                              >
+                                <label
+                                  className={cn(
+                                    "flex min-w-0 flex-1 items-start gap-2",
+                                    r.disabled ? "cursor-not-allowed" : "cursor-pointer"
+                                  )}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    className="mt-0.5 shrink-0"
+                                    data-testid={
+                                      r.isMerged
+                                        ? "chk-wa-include-merged"
+                                        : r.entityType === "ticket"
+                                          ? "chk-wa-include-slip"
+                                          : r.entityType === "ticket_receipt"
+                                            ? "chk-wa-include-ticket-doc"
+                                            : "chk-wa-include-leave-doc"
+                                    }
+                                    checked={r.checked}
+                                    disabled={r.disabled}
+                                    onChange={(e) => r.onToggle(e.target.checked)}
+                                  />
+                                  <span className="min-w-0">
+                                    <span className="font-semibold text-[var(--color-foreground)]">
+                                      {r.label}
+                                    </span>
+                                    <span className="mt-0.5 block truncate text-[var(--color-muted-foreground)]">
+                                      {r.detail}
+                                    </span>
+                                  </span>
+                                </label>
+                                <Badge
+                                  variant={r.checked ? "success" : "outline"}
+                                  className="shrink-0"
+                                >
+                                  {r.checked ? "In pack" : r.isMerged ? "Optional" : "On file"}
+                                </Badge>
+                                {r.isMerged && editing ? (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="gradient"
+                                    className="h-8 shrink-0 gap-1 px-3"
+                                    data-testid="btn-screen-view-merged"
+                                    onClick={() => {
+                                      setViewerTicket(editing);
+                                      setViewerIndex(0);
+                                    }}
+                                  >
+                                    <Eye size={14} /> {t("alloc.docs.view")}
+                                  </Button>
+                                ) : null}
+                                {r.attachment && editing ? (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="gradient"
+                                    className="h-8 shrink-0 gap-1 px-3"
+                                    data-testid={`btn-screen-view-attachment-${r.attachment.id}`}
+                                    onClick={() => openTicketDocs(editing, r.attachment!.id)}
+                                  >
+                                    <Eye size={14} /> {t("alloc.docs.view")}
+                                  </Button>
+                                ) : null}
+                                {r.pending === "ticket" ? (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-8 shrink-0 gap-1 px-2"
+                                    data-testid="btn-preview-issue-ticket"
+                                    onClick={() => setPendingViewerIndex(0)}
+                                  >
+                                    <Eye size={14} /> {t("alloc.docs.view")}
+                                  </Button>
+                                ) : null}
+                                {r.pending === "leave" ? (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-8 shrink-0 gap-1 px-2"
+                                    data-testid="btn-preview-issue-leave"
+                                    onClick={() =>
+                                      setPendingViewerIndex(pendingTicketDoc ? 1 : 0)
+                                    }
+                                  >
+                                    <Eye size={14} /> {t("alloc.docs.view")}
+                                  </Button>
+                                ) : null}
+                                {r.entityType === "ticket_receipt" ||
+                                r.entityType === "leave_settlement" ? (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-8 shrink-0 gap-1 px-3"
+                                    data-testid={
+                                      r.attachment
+                                        ? `btn-screen-change-attachment-${r.attachment.id}`
+                                        : r.pending === "ticket"
+                                          ? "btn-change-issue-ticket"
+                                          : "btn-change-issue-leave"
+                                    }
+                                    disabled={attachBusy}
+                                    onClick={() =>
+                                      (r.entityType === "ticket_receipt"
+                                        ? issueTicketFileRef
+                                        : issueLeaveFileRef
+                                      ).current?.click()
+                                    }
+                                  >
+                                    <Pencil size={14} /> {t("alloc.docs.change")}
+                                  </Button>
+                                ) : null}
+                                {r.attachment &&
+                                canDeleteAttachments &&
+                                REMOVABLE_UPLOAD_TYPES.has(r.entityType) ? (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-8 shrink-0 gap-1 px-3 text-[var(--color-destructive)]"
+                                    data-testid={`btn-screen-delete-attachment-${r.attachment.id}`}
+                                    disabled={deletingAttachment || attachBusy}
+                                    onClick={() => setAttachmentPendingDelete(r.attachment!)}
+                                  >
+                                    <Trash2 size={14} /> {t("viewer.remove")}
+                                  </Button>
+                                ) : null}
+                                {r.pending ? (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-8 shrink-0 gap-1 px-2 text-[var(--color-destructive)]"
+                                    data-testid={
+                                      r.pending === "ticket"
+                                        ? "btn-clear-issue-ticket"
+                                        : "btn-clear-issue-leave"
+                                    }
+                                    onClick={() => {
+                                      if (r.pending === "ticket") {
+                                        setPendingTicketDoc(null);
+                                        setWaIncludeTicketDoc(false);
+                                      } else {
+                                        setPendingLeaveDoc(null);
+                                        setWaIncludeLeaveDoc(false);
+                                      }
+                                    }}
+                                  >
+                                    <Trash2 size={14} /> {t("viewer.remove")}
+                                  </Button>
+                                ) : null}
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="text-[11px] text-[var(--color-muted-foreground)]">
+                            Attach Ticket / Leave files above, then tick rows to include in WhatsApp.
+                          </p>
+                        )}
+                        <p
+                          className="rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-white px-2 py-1.5 font-mono text-[11px] text-[var(--color-foreground)]"
+                          data-testid="text-wa-pack-filename"
+                          dir="ltr"
+                        >
+                          {packCount === 0
+                            ? "No documents selected — tick at least one to send a PDF."
+                            : `WhatsApp file name: ${packName}`}
+                        </p>
+                      </div>
+                        );
+                      })()}
                     </div>
 
+                    {editing ? (
+                      <div className="grid gap-2 sm:grid-cols-2" data-testid="panel-screen-edit-actions">
+                        <Button
+                          variant="outline"
+                          size="lg"
+                          className="w-full"
+                          data-testid="btn-screen-save-ticket"
+                          disabled={
+                            updateMutation.isPending ||
+                            sendWhatsAppOnlyMutation.isPending ||
+                            (!screenNotesOnly && needsSettlement && !excessOption)
+                          }
+                          onClick={() => {
+                            setEditForm((f) => ({ ...f, notify_whatsapp: false }));
+                            requestSaveEdit({ notifyWhatsapp: false });
+                          }}
+                        >
+                          {updateMutation.isPending ? (
+                            <Loader2 size={16} className="animate-spin" />
+                          ) : (
+                            <CircleCheck size={16} />
+                          )}
+                          Save changes
+                        </Button>
+                        <Button
+                          variant="gradient"
+                          size="lg"
+                          className="w-full"
+                          data-testid="btn-screen-save-whatsapp"
+                          disabled={
+                            updateMutation.isPending ||
+                            sendWhatsAppOnlyMutation.isPending ||
+                            (!screenNotesOnly && needsSettlement && !excessOption) ||
+                            !editCanNotifyWhatsapp
+                          }
+                          onClick={() => {
+                            setEditForm((f) => ({ ...f, notify_whatsapp: true }));
+                            requestSaveEdit({ notifyWhatsapp: true });
+                          }}
+                        >
+                          {updateMutation.isPending ? (
+                            <Loader2 size={16} className="animate-spin" />
+                          ) : (
+                            <MessageCircle size={16} />
+                          )}
+                          {!editCanNotifyWhatsapp ? "Enter WhatsApp to notify" : "Save & WhatsApp"}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="lg"
+                          className="w-full sm:col-span-2 border-[var(--color-primary)] text-[var(--color-primary)]"
+                          data-testid="btn-screen-whatsapp-only"
+                          disabled={
+                            sendWhatsAppOnlyMutation.isPending ||
+                            updateMutation.isPending ||
+                            !editCanNotifyWhatsapp
+                          }
+                          onClick={() => sendWhatsAppOnlyMutation.mutate()}
+                        >
+                          {sendWhatsAppOnlyMutation.isPending ? (
+                            <Loader2 size={16} className="animate-spin" />
+                          ) : (
+                            <Send size={16} />
+                          )}
+                          {!editCanNotifyWhatsapp
+                            ? "Enter WhatsApp to notify"
+                            : "Send WhatsApp only"}
+                        </Button>
+                        <div className="sm:col-span-2 flex flex-wrap gap-2">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            data-testid="btn-screen-cancel-edit"
+                            onClick={cancelScreenEdit}
+                          >
+                            Cancel edit
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="text-[var(--color-destructive)]"
+                            data-testid="btn-screen-delete-ticket"
+                            disabled={
+                              updateMutation.isPending ||
+                              deleteMutation.isPending ||
+                              sendWhatsAppOnlyMutation.isPending
+                            }
+                            onClick={() => {
+                              const ticket = editing;
+                              cancelScreenEdit();
+                              requestDelete(ticket);
+                            }}
+                          >
+                            <Trash2 size={14} /> Delete ticket
+                          </Button>
+                        </div>
+                        <p className="sm:col-span-2 text-[11px] text-center text-[var(--color-muted-foreground)]">
+                          Save updates quietly. Save &amp; WhatsApp saves then sends. Send WhatsApp
+                          only re-notifies with the pack ticks — no save, no loan prompt.
+                        </p>
+                      </div>
+                    ) : (
                     <div className="grid gap-2 sm:grid-cols-2" data-testid="panel-issue-actions">
                       <Button
                         variant="outline"
@@ -2973,6 +3978,7 @@ function AllocationPage() {
                         data-testid="btn-save-ticket"
                         disabled={
                           issueMutation.isPending ||
+                          sendWhatsAppOnlyMutation.isPending ||
                           Boolean(sameDayTicket || laterTicket) ||
                           (needsSettlement && !excessOption) ||
                           fareReasonMissing ||
@@ -3004,6 +4010,7 @@ function AllocationPage() {
                         data-testid="btn-issue-ticket"
                         disabled={
                           issueMutation.isPending ||
+                          sendWhatsAppOnlyMutation.isPending ||
                           Boolean(sameDayTicket || laterTicket) ||
                           (needsSettlement && !excessOption) ||
                           fareReasonMissing ||
@@ -3019,14 +4026,53 @@ function AllocationPage() {
                         )}
                         {!canNotifyWhatsapp ? "Enter WhatsApp to notify" : "Issue & WhatsApp"}
                       </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="lg"
+                        className="w-full sm:col-span-2 border-[var(--color-primary)] text-[var(--color-primary)]"
+                        data-testid="btn-issue-whatsapp-only"
+                        disabled={
+                          sendWhatsAppOnlyMutation.isPending ||
+                          issueMutation.isPending ||
+                          !lastIssuedTicketId ||
+                          !canNotifyWhatsapp
+                        }
+                        onClick={() => sendWhatsAppOnlyMutation.mutate()}
+                      >
+                        {sendWhatsAppOnlyMutation.isPending ? (
+                          <Loader2 size={16} className="animate-spin" />
+                        ) : (
+                          <Send size={16} />
+                        )}
+                        {!lastIssuedTicketId
+                          ? "Save ticket first to send WhatsApp only"
+                          : !canNotifyWhatsapp
+                            ? "Enter WhatsApp to notify"
+                            : "Send WhatsApp only"}
+                      </Button>
                     </div>
+                    )}
+                    {!editing ? (
                     <p className="text-[11px] text-center text-[var(--color-muted-foreground)]">
-                      Save keeps the ticket quiet. Issue & WhatsApp sends the A4 slip (plus any files
-                      you attached) as one PDF.
+                      Save ticket quietly, or Issue &amp; WhatsApp. After Save, Send WhatsApp only
+                      re-notifies the last ticket with the pack ticks — no second save.
                     </p>
+                    ) : null}
                   </CardContent>
                 </Card>
             </div>
+          ) : editing ? (
+            <Card className="flex h-full min-h-[420px] items-center justify-center" data-testid="panel-edit-preview-loading">
+              <div className="flex flex-col items-center gap-2 p-6 text-center text-sm text-[var(--color-muted-foreground)]">
+                <Loader2 className="h-6 w-6 animate-spin text-[var(--color-primary)]" />
+                <p className="font-semibold text-[var(--color-foreground)]">
+                  Loading entitlement for{" "}
+                  {editing.ticket_code || `#${editing.ticket_number ?? editing.id.slice(0, 8)}`}
+                </p>
+                <p className="text-xs">Same-screen edit — fare and settlement refresh next.</p>
+              </div>
+            </Card>
           ) : (
             <Card className="flex h-full min-h-[420px] items-center justify-center">
               <EmptyState
@@ -3466,8 +4512,9 @@ function AllocationPage() {
         ) : null}
       </Dialog>
 
+      {/* Edit is on-screen (Create·Modify). Dialog kept closed — loan confirm / delete still use their own dialogs. */}
       <Dialog
-        open={Boolean(editing)}
+        open={false}
         onClose={() => {
           setEditing(null);
           setLoanConfirmOpen(false);
@@ -3522,15 +4569,32 @@ function AllocationPage() {
             <Button
               variant="outline"
               data-testid="btn-edit-save-only"
-              disabled={updateMutation.isPending}
+              disabled={updateMutation.isPending || sendWhatsAppOnlyMutation.isPending}
               onClick={() => requestSaveEdit({ notifyWhatsapp: false })}
             >
               {updateMutation.isPending ? t("state.saving") : "Save"}
             </Button>
             <Button
+              variant="outline"
+              data-testid="btn-edit-whatsapp-only"
+              disabled={
+                sendWhatsAppOnlyMutation.isPending ||
+                updateMutation.isPending ||
+                !editCanNotifyWhatsapp
+              }
+              onClick={() => sendWhatsAppOnlyMutation.mutate()}
+            >
+              {sendWhatsAppOnlyMutation.isPending ? (
+                <Loader2 size={14} className="animate-spin" />
+              ) : (
+                <Send size={14} />
+              )}
+              Send WhatsApp only
+            </Button>
+            <Button
               variant="gradient"
               data-testid="btn-edit-save-changes"
-              disabled={updateMutation.isPending}
+              disabled={updateMutation.isPending || sendWhatsAppOnlyMutation.isPending}
               onClick={() => requestSaveEdit()}
             >
               {updateMutation.isPending
@@ -3543,6 +4607,47 @@ function AllocationPage() {
         }
       >
         <div className="grid gap-4 sm:grid-cols-2">
+          <div
+            className="sm:col-span-2 flex flex-wrap gap-2"
+            role="group"
+            aria-label="Edit scope"
+            data-testid="panel-edit-scope"
+          >
+            {(
+              [
+                {
+                  id: "ticket_request" as const,
+                  label: "Ticket request",
+                  hint: "Full edit — dates, route, fare, settlement, leave, notes",
+                },
+                {
+                  id: "notes" as const,
+                  label: "Notes only",
+                  hint: "Keep ticket fields locked; edit notes, documents, WhatsApp",
+                },
+              ] as const
+            ).map((opt) => {
+              const on = editForm.edit_scope === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  aria-pressed={on}
+                  data-testid={`edit-scope-${opt.id}`}
+                  onClick={() => setEditForm((f) => ({ ...f, edit_scope: opt.id }))}
+                  className={cn(
+                    "min-w-[10rem] flex-1 rounded-[var(--radius-md)] border px-3 py-2 text-start transition-colors cursor-pointer",
+                    on
+                      ? "border-[var(--color-primary)] bg-[var(--color-primary-muted)]"
+                      : "border-[var(--color-border)] bg-[var(--color-card)] hover:border-[var(--color-input-hover)]"
+                  )}
+                >
+                  <span className="block text-sm font-semibold">{opt.label}</span>
+                  <span className="block text-[11px] text-[var(--color-muted-foreground)]">{opt.hint}</span>
+                </button>
+              );
+            })}
+          </div>
           {editing?.loan_id ? (
             <p className="sm:col-span-2 rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-secondary)] px-3 py-2 text-xs text-[var(--color-muted-foreground)]">
               Linked loan {editing.loan_code || editing.loan_id.slice(0, 8)}
@@ -3550,7 +4655,7 @@ function AllocationPage() {
               to delete that loan or keep/revise it — same parent/child confirm pattern as expense
               claim rework workflows.
             </p>
-          ) : editForm.excess_handling === "CONVERT_TO_LOAN" ? (
+          ) : editForm.excess_handling === "CONVERT_TO_LOAN" && editForm.edit_scope === "ticket_request" ? (
             <p className="sm:col-span-2 rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-secondary)] px-3 py-2 text-xs text-[var(--color-muted-foreground)]">
               Saving with Make loan creates (or recreates) the payroll recovery loan for the excess.
             </p>
@@ -3559,6 +4664,7 @@ function AllocationPage() {
             <Input
               type="date"
               value={editForm.travel_date}
+              disabled={editForm.edit_scope !== "ticket_request"}
               onChange={(e) => setEditForm((f) => ({ ...f, travel_date: e.target.value }))}
             />
           </Field>
@@ -3567,6 +4673,7 @@ function AllocationPage() {
               type="date"
               value={editForm.leave_start_date}
               data-testid="input-edit-leave-start-date"
+              disabled={editForm.edit_scope !== "ticket_request"}
               onChange={(e) => setEditForm((f) => ({ ...f, leave_start_date: e.target.value }))}
             />
           </Field>
@@ -3576,12 +4683,14 @@ function AllocationPage() {
               value={editForm.leave_end_date}
               min={editForm.leave_start_date || undefined}
               data-testid="input-edit-leave-end-date"
+              disabled={editForm.edit_scope !== "ticket_request"}
               onChange={(e) => setEditForm((f) => ({ ...f, leave_end_date: e.target.value }))}
             />
           </Field>
           <Field label="Excess handling">
             <Select
               value={editForm.excess_handling}
+              disabled={editForm.edit_scope !== "ticket_request"}
               onChange={(e) => setEditForm((f) => ({ ...f, excess_handling: e.target.value }))}
             >
               {EXCESS_OPTIONS.map((opt) => {
@@ -3598,12 +4707,14 @@ function AllocationPage() {
           <Field label="Origin">
             <AirportCombobox
               value={editForm.origin_code}
+              disabled={editForm.edit_scope !== "ticket_request"}
               onChange={(code) => setEditForm((f) => ({ ...f, origin_code: code }))}
             />
           </Field>
           <Field label="Destination">
             <AirportCombobox
               value={editForm.destination_code}
+              disabled={editForm.edit_scope !== "ticket_request"}
               onChange={(code) => setEditForm((f) => ({ ...f, destination_code: code }))}
             />
           </Field>
@@ -3613,6 +4724,7 @@ function AllocationPage() {
               min="0"
               step="0.01"
               value={editForm.ticket_cost}
+              disabled={editForm.edit_scope !== "ticket_request"}
               onChange={(e) => setEditForm((f) => ({ ...f, ticket_cost: e.target.value }))}
             />
           </Field>
@@ -3622,10 +4734,11 @@ function AllocationPage() {
               min="0"
               step="0.01"
               value={editForm.entitlement}
+              disabled={editForm.edit_scope !== "ticket_request"}
               onChange={(e) => setEditForm((f) => ({ ...f, entitlement: e.target.value }))}
             />
           </Field>
-          {editForm.excess_handling === "CONVERT_TO_LOAN" ? (
+          {editForm.excess_handling === "CONVERT_TO_LOAN" && editForm.edit_scope === "ticket_request" ? (
             <LoanTermsInput
               excess={editTicketGap}
               value={{ months: editForm.tenure_months, emi: editForm.emi_amount }}
@@ -3659,8 +4772,8 @@ function AllocationPage() {
             </p>
             <p className="text-[11px] text-[var(--color-muted-foreground)]">
               Upload ticket copy and leave settlement. Re-upload replaces the previous file of the
-              same type (kept for audit). WhatsApp uses the latest of each. Wrong file? Remove it
-              (A4 slip stays protected).
+              same type (kept for audit). When sending WhatsApp, tick which parts join the pack
+              below. Wrong file? Remove it (A4 slip stays protected).
             </p>
             {editAttachments.isError ? (
               <p className="text-xs text-[var(--color-destructive)]" data-testid="text-attachments-error">
@@ -3677,20 +4790,18 @@ function AllocationPage() {
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="1. Ticket document (PDF/JPG)">
                 <Input
+                  ref={editTicketFileRef}
                   type="file"
                   accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/*"
                   data-testid="input-attach-ticket-receipt"
                   onChange={async (e) => {
                     const file = acceptPickedFile(e.target);
                     if (!file || !editing) return;
-                    const fd = new FormData();
-                    fd.append("file", file);
                     try {
-                      await api(
-                        `/attachments?entity_type=ticket_receipt&entity_id=${editing.id}`,
-                        { method: "POST", body: fd }
-                      );
+                      await uploadTicketDocs(editing.id, file, null);
                       toast.success("Attachment saved", "Ticket document stored in MSSQL.");
+                      setEditForm((f) => ({ ...f, wa_include_ticket_doc: true }));
+                      setWaIncludeTicketDoc(true);
                       await queryClient.invalidateQueries({
                         queryKey: ["attachments", editing.id],
                       });
@@ -3704,6 +4815,7 @@ function AllocationPage() {
               </Field>
               <Field label="2. Leave settlement (PDF/JPG)">
                 <Input
+                  ref={editLeaveFileRef}
                   type="file"
                   accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/*"
                   data-testid="input-attach-leave-settlement"
@@ -3711,13 +4823,10 @@ function AllocationPage() {
                     const file = acceptPickedFile(e.target);
                     if (!file || !editing) return;
                     try {
-                      const fd = new FormData();
-                      fd.append("file", file);
-                      await api(
-                        `/attachments?entity_type=leave_settlement&entity_id=${editing.id}`,
-                        { method: "POST", body: fd }
-                      );
+                      await uploadTicketDocs(editing.id, null, file);
                       toast.success("Attachment saved", "Leave settlement stored in MSSQL.");
+                      setEditForm((f) => ({ ...f, wa_include_leave_doc: true }));
+                      setWaIncludeLeaveDoc(true);
                       await queryClient.invalidateQueries({
                         queryKey: ["attachments", editing.id],
                       });
@@ -3730,12 +4839,13 @@ function AllocationPage() {
                 />
               </Field>
             </div>
-            {(editAttachments.data?.length ?? 0) > 0 ? (
+            {latestEditAttachments.length > 0 ? (
               <ul className="space-y-1.5 text-xs" data-testid="list-edit-attachments">
-                {editAttachments.data!.map((a, idx) => {
-                  const latestOfType =
-                    REMOVABLE_UPLOAD_TYPES.has(a.entity_type) &&
-                    editAttachments.data!.findIndex((x) => x.entity_type === a.entity_type) === idx;
+                {latestEditAttachments.map((a) => {
+                  const selectedForPack =
+                    (a.entity_type === "ticket_receipt" && editForm.wa_include_ticket_doc) ||
+                    (a.entity_type === "leave_settlement" && editForm.wa_include_leave_doc) ||
+                    (a.entity_type === "ticket" && editForm.wa_include_slip);
                   return (
                   <li
                     key={a.id}
@@ -3752,15 +4862,15 @@ function AllocationPage() {
                       {": "}
                       {a.original_name} ({formatBytes(a.size_bytes)})
                       {a.stored_in_mssql ? " · MSSQL" : " · disk"}
-                      {latestOfType ? (
+                      {selectedForPack ? (
                         <Badge variant="success" className="ms-1 align-middle">
                           In pack
                         </Badge>
-                      ) : REMOVABLE_UPLOAD_TYPES.has(a.entity_type) ? (
+                      ) : (
                         <Badge variant="outline" className="ms-1 align-middle">
-                          Replaced
+                          On file
                         </Badge>
-                      ) : null}
+                      )}
                     </button>
                     <span className="flex shrink-0 items-center gap-1">
                       <Button
@@ -3771,6 +4881,22 @@ function AllocationPage() {
                       >
                         <Eye size={13} /> {t("alloc.docs.view")}
                       </Button>
+                      {REMOVABLE_UPLOAD_TYPES.has(a.entity_type) ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          data-testid={`btn-change-attachment-${a.id}`}
+                          disabled={attachBusy}
+                          onClick={() =>
+                            (a.entity_type === "ticket_receipt"
+                              ? editTicketFileRef
+                              : editLeaveFileRef
+                            ).current?.click()
+                          }
+                        >
+                          <Pencil size={13} /> {t("alloc.docs.change")}
+                        </Button>
+                      ) : null}
                       <Button
                         size="sm"
                         variant="ghost"
@@ -3823,13 +4949,157 @@ function AllocationPage() {
               <span>
                 <span className="font-semibold">Send WhatsApp on save</span>
                 <span className="block text-xs text-[var(--color-muted-foreground)]">
-                  Opt-in only. Use Save for quiet update; check this for update notice + A4 PDF via
-                  Evolution.
+                  Opt-in only. Use Save for quiet update; check this for update notice + selected
+                  PDF pack via Evolution.
                 </span>
               </span>
             </label>
             {editForm.notify_whatsapp ? (
               <>
+                <div
+                  className="space-y-2 rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-card)] p-3"
+                  data-testid="panel-edit-wa-pack"
+                >
+                  <p className="text-xs font-semibold">WhatsApp pack — select what to send</p>
+                  <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4" role="group" aria-label="Edit WhatsApp attachments">
+                    <label className="flex items-start gap-2 text-xs cursor-pointer">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5"
+                        data-testid="chk-edit-wa-include-merged"
+                        checked={editForm.wa_include_merged}
+                        onChange={(e) => {
+                          const on = e.target.checked;
+                          setEditForm((f) => ({
+                            ...f,
+                            wa_include_merged: on,
+                            wa_include_slip: on ? true : f.wa_include_slip,
+                            wa_include_ticket_doc: on
+                              ? (editAttachments.data ?? []).some(
+                                  (a) => a.entity_type === "ticket_receipt"
+                                ) || f.wa_include_ticket_doc
+                              : f.wa_include_ticket_doc,
+                            wa_include_leave_doc: on
+                              ? (editAttachments.data ?? []).some(
+                                  (a) => a.entity_type === "leave_settlement"
+                                ) || f.wa_include_leave_doc
+                              : f.wa_include_leave_doc,
+                          }));
+                          setWaIncludeMerged(on);
+                          if (on) {
+                            setWaIncludeSlip(true);
+                            setWaIncludeTicketDoc(true);
+                            setWaIncludeLeaveDoc(true);
+                          }
+                        }}
+                      />
+                      <span>
+                        <span className="font-semibold">{t("alloc.docs.merged")}</span>
+                        <span className="block text-[var(--color-muted-foreground)]">
+                          A4 + Ticket + Leave → Merged-*.pdf
+                        </span>
+                      </span>
+                    </label>
+                    <label className="flex items-start gap-2 text-xs cursor-pointer">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5"
+                        data-testid="chk-edit-wa-include-slip"
+                        checked={Boolean(editForm.wa_include_slip || editForm.wa_include_merged)}
+                        disabled={editForm.wa_include_merged}
+                        onChange={(e) => {
+                          setEditForm((f) => ({
+                            ...f,
+                            wa_include_slip: e.target.checked,
+                            wa_include_merged: e.target.checked ? f.wa_include_merged : false,
+                          }));
+                          setWaIncludeSlip(e.target.checked);
+                          if (!e.target.checked) setWaIncludeMerged(false);
+                        }}
+                      />
+                      <span>
+                        <span className="font-semibold">A4 allocation slip</span>
+                        <span className="block text-[var(--color-muted-foreground)]">Regenerated on send</span>
+                      </span>
+                    </label>
+                    <label
+                      className={cn(
+                        "flex items-start gap-2 text-xs",
+                        (editAttachments.data ?? []).some((a) => a.entity_type === "ticket_receipt")
+                          ? "cursor-pointer"
+                          : "opacity-50"
+                      )}
+                    >
+                      <input
+                        type="checkbox"
+                        className="mt-0.5"
+                        data-testid="chk-edit-wa-include-ticket-doc"
+                        checked={Boolean(
+                          editForm.wa_include_ticket_doc || editForm.wa_include_merged
+                        )}
+                        disabled={
+                          editForm.wa_include_merged ||
+                          !(editAttachments.data ?? []).some((a) => a.entity_type === "ticket_receipt")
+                        }
+                        onChange={(e) => {
+                          setEditForm((f) => ({
+                            ...f,
+                            wa_include_ticket_doc: e.target.checked,
+                            wa_include_merged: e.target.checked ? f.wa_include_merged : false,
+                          }));
+                          setWaIncludeTicketDoc(e.target.checked);
+                          if (!e.target.checked) setWaIncludeMerged(false);
+                        }}
+                      />
+                      <span>
+                        <span className="font-semibold">Ticket document</span>
+                        <span className="block text-[var(--color-muted-foreground)]">
+                          {(editAttachments.data ?? []).some((a) => a.entity_type === "ticket_receipt")
+                            ? "Latest on file"
+                            : "Upload a ticket document first"}
+                        </span>
+                      </span>
+                    </label>
+                    <label
+                      className={cn(
+                        "flex items-start gap-2 text-xs",
+                        (editAttachments.data ?? []).some((a) => a.entity_type === "leave_settlement")
+                          ? "cursor-pointer"
+                          : "opacity-50"
+                      )}
+                    >
+                      <input
+                        type="checkbox"
+                        className="mt-0.5"
+                        data-testid="chk-edit-wa-include-leave-doc"
+                        checked={Boolean(
+                          editForm.wa_include_leave_doc || editForm.wa_include_merged
+                        )}
+                        disabled={
+                          editForm.wa_include_merged ||
+                          !(editAttachments.data ?? []).some((a) => a.entity_type === "leave_settlement")
+                        }
+                        onChange={(e) => {
+                          setEditForm((f) => ({
+                            ...f,
+                            wa_include_leave_doc: e.target.checked,
+                            wa_include_merged: e.target.checked ? f.wa_include_merged : false,
+                          }));
+                          setWaIncludeLeaveDoc(e.target.checked);
+                          if (!e.target.checked) setWaIncludeMerged(false);
+                        }}
+                      />
+                      <span>
+                        <span className="font-semibold">Leave settlement</span>
+                        <span className="block text-[var(--color-muted-foreground)]">
+                          {(editAttachments.data ?? []).some((a) => a.entity_type === "leave_settlement")
+                            ? "Latest on file"
+                            : "Upload a leave settlement first"}
+                        </span>
+                      </span>
+                    </label>
+                  </div>
+                </div>
                 <Field label="Approval authority (optional)">
                   <Input
                     value={editForm.manager_approval}
@@ -3983,7 +5253,15 @@ function AllocationPage() {
                       {editPlannedFanout.length >= WhatsAppClickToChatLimits.MAX_RECIPIENTS
                         ? ` (capped at ${WhatsAppClickToChatLimits.MAX_RECIPIENTS})`
                         : ""}
-                      . One merged PDF pack.
+                      . Pack:{" "}
+                      {[
+                        editForm.wa_include_slip ? "A4 slip" : null,
+                        editForm.wa_include_ticket_doc ? "ticket doc" : null,
+                        editForm.wa_include_leave_doc ? "leave settlement" : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" + ") || "text only (no PDF parts)"}
+                      .
                     </p>
                   ) : (
                     <p className="text-[11px] text-[var(--color-destructive)]" data-testid="edit-wa-fanout-empty">

@@ -21,7 +21,7 @@ const Joi = require('joi');
 const app = express();
 const PORT = Number(process.env.PORT || 3356);
 const HOST = process.env.ATLAS_BIND_HOST || process.env.HOST || '0.0.0.0';
-const FRONTEND_BUILD_DIR = path.join(__dirname, "atlas-hcm-next", "out");
+const FRONTEND_BUILD_DIR = path.join(__dirname, "atlas-next", "out");
 const RELEASE_DIR = path.join(__dirname, "release");
 const RELEASE_VERSION_PATH = path.join(RELEASE_DIR, "version.json");
 const RELEASE_MANIFEST_PATH = path.join(RELEASE_DIR, "atlas-release-manifest.json");
@@ -721,7 +721,7 @@ function sendUiUnavailable(req, res, reason = "Frontend service is temporarily u
           <body style="font-family:Arial,sans-serif;padding:24px">
             <h2>ATLAS UI is temporarily unavailable</h2>
             <p>${reason}</p>
-            <p>Please verify the frontend build exists under atlas-hcm-next/out.</p>
+            <p>Please verify the frontend build exists under atlas-next/out.</p>
           </body>
         </html>
     `);
@@ -739,7 +739,7 @@ function hasFileExtension(pathname) {
 function serveFrontendIndex(req, res) {
     const indexPath = path.join(FRONTEND_BUILD_DIR, 'index.html');
     if (!fs.existsSync(indexPath)) {
-        return sendUiUnavailable(req, res, "Frontend build is missing. Run atlas-hcm-next build step first.");
+        return sendUiUnavailable(req, res, "Frontend build is missing. Run the atlas-next build step first.");
     }
     res.setHeader('Cache-Control', 'no-store');
     res.sendFile(indexPath);

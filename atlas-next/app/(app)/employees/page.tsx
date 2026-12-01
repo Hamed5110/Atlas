@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -23,18 +23,35 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { ConfirmDialog, Dialog, DialogSection, revealField } from "@/components/ui/dialog";
 import { Field, Input, Select } from "@/components/ui/input";
+import { MultiSelect } from "@/components/ui/multi-select";
 import { EmptyState, ErrorState, PageHeader, SearchInput } from "@/components/ui/primitives";
 import { TableSkeleton } from "@/components/ui/skeleton";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
 import { api, download, errorMessage } from "@/lib/api";
+import { fetchEmployeesMaster } from "@/lib/employees-master";
+import { canScreen, useAuth } from "@/lib/auth";
 import { pickPrimaryCompanyId } from "@/lib/company";
 import { fmtDate, fmtDateTime, initials } from "@/lib/format";
 import { useT } from "@/lib/i18n";
 import { appPath } from "@/lib/paths";
 import type { Company, Employee, Lookup } from "@/lib/types";
 
-const VIEW_DEFAULTS = { search: "", department: "", empDepartment: "", company: "", payGroup: "", status: "all" };
+const VIEW_DEFAULTS = {
+  search: "",
+  department: "",
+  empDepartment: "",
+  company: "",
+  payGroup: "",
+  status: "all",
+};
+
+function splitCsv(value: string | undefined): string[] {
+  return (value || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
 
 /** Resolve a stored value to the lookup display name (legacy codes stay readable). */
 function lookupDisplayName(value: string, lookups: Lookup[]): string {
@@ -121,7 +138,10 @@ const HISTORY_FIELDS: Record<string, string> = {
   whatsapp_mobile: "WhatsApp",
   contract_type: "Contract type",
   employment_status: "Employment status",
-  monthly_salary: "Monthly salary",
+  basic_salary: "Basic",
+  hra: "HRA",
+  special_duty_allowance: "Special Duty Allowance",
+  monthly_salary: "Monthly salary (total)",
   probation_end_date: "Probation end",
   airline_sector: "Airline sector",
   travel_class: "Travel class",
@@ -167,6 +187,9 @@ interface EmployeeForm {
   whatsapp_mobile: string;
   contract_type: string;
   employment_status: string;
+  basic_salary: string;
+  hra: string;
+  special_duty_allowance: string;
   monthly_salary: string;
   probation_end_date: string;
   airline_sector: string;
@@ -209,6 +232,9 @@ const EMPTY_FORM: EmployeeForm = {
   whatsapp_mobile: "",
   contract_type: "",
   employment_status: "active",
+  basic_salary: "",
+  hra: "",
+  special_duty_allowance: "",
   monthly_salary: "",
   probation_end_date: "",
   airline_sector: "",
@@ -257,6 +283,9 @@ function toForm(
     whatsapp_mobile: e.whatsapp_mobile ?? "",
     contract_type: e.contract_type ?? "",
     employment_status: e.employment_status ?? "active",
+    basic_salary: e.basic_salary ?? (e.hra || e.special_duty_allowance ? "" : e.monthly_salary ?? ""),
+    hra: e.hra ?? "",
+    special_duty_allowance: e.special_duty_allowance ?? "",
     monthly_salary: e.monthly_salary ?? "",
     probation_end_date: e.probation_end_date ?? "",
     airline_sector: e.airline_sector ?? "",
@@ -271,13 +300,16 @@ function toForm(
 
 function EmployeesPage() {
   const t = useT();
+  const me = useAuth((s) => s.me);
+  const canWriteEmployees = canScreen(me, "/employees", "write");
+  const canDeleteEmployees = canScreen(me, "/employees", "delete");
   const queryClient = useQueryClient();
   const router = useRouter();
   const searchParams = useSearchParams();
   const [search, setSearch] = useState("");
-  const [department, setDepartment] = useState("");
-  const [empDepartment, setEmpDepartment] = useState("");
-  const [company, setCompany] = useState("");
+  const [department, setDepartment] = useState<string[]>([]);
+  const [empDepartment, setEmpDepartment] = useState<string[]>([]);
+  const [company, setCompany] = useState<string[]>([]);
   const [payGroup, setPayGroup] = useState("");
   const [status, setStatus] = useState("all");
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
@@ -290,8 +322,8 @@ function EmployeesPage() {
   const [formErrors, setFormErrors] = useState<Partial<Record<RequiredField, string>>>({});
 
   const employees = useQuery({
-    queryKey: ["employees", "all"],
-    queryFn: () => api<Employee[]>("/employees?limit=500"),
+    queryKey: ["employees-master", "all-companies", "full_name", ""],
+    queryFn: () => fetchEmployeesMaster(),
   });
   const companies = useQuery({
     queryKey: ["companies"],
@@ -385,10 +417,18 @@ function EmployeesPage() {
   const filtered = useMemo(() => {
     const term = search.trim().toLowerCase();
     return (employees.data ?? []).filter((e) => {
-      if (company && e.company_id !== company) return false;
+      if (company.length && !company.includes(e.company_id)) return false;
       if (!payGroupMatches(e.pay_group, payGroup, payGroupLookups)) return false;
-      if (department && lookupDisplayName(e.department ?? "", deptLookups) !== department) return false;
-      if (empDepartment && lookupDisplayName(e.emp_department ?? "", empDeptLookups) !== empDepartment) return false;
+      if (
+        department.length &&
+        !department.includes(lookupDisplayName(e.department ?? "", deptLookups))
+      )
+        return false;
+      if (
+        empDepartment.length &&
+        !empDepartment.includes(lookupDisplayName(e.emp_department ?? "", empDeptLookups))
+      )
+        return false;
       if (status === "active" && !e.active) return false;
       if (status === "inactive" && e.active) return false;
       if (status === "incomplete" && employeeGaps(e).length === 0) return false;
@@ -430,9 +470,9 @@ function EmployeesPage() {
 
   const applyView = (view: Record<string, string>) => {
     setSearch(view.search ?? "");
-    setDepartment(view.department ?? "");
-    setEmpDepartment(view.empDepartment ?? "");
-    setCompany(view.company ?? "");
+    setDepartment(splitCsv(view.department));
+    setEmpDepartment(splitCsv(view.empDepartment));
+    setCompany(splitCsv(view.company));
     setPayGroup(view.payGroup ?? "");
     setStatus(view.status || "all");
     setSelected(new Set());
@@ -519,7 +559,7 @@ function EmployeesPage() {
     setEditing(null);
     setForm({
       ...EMPTY_FORM,
-      company_id: company || preferredCompanyId(companies.data ?? []),
+      company_id: company[0] || preferredCompanyId(companies.data ?? []),
     });
     setFormErrors({});
     setShowForm(true);
@@ -592,7 +632,16 @@ function EmployeesPage() {
       whatsapp_mobile: form.whatsapp_mobile.trim(),
       contract_type: form.contract_type.trim(),
       employment_status: form.employment_status.trim() || "active",
-      monthly_salary: numOrNull(form.monthly_salary),
+      basic_salary: numOrNull(form.basic_salary),
+      hra: numOrNull(form.hra),
+      special_duty_allowance: numOrNull(form.special_duty_allowance),
+      monthly_salary: (() => {
+        const basic = numOrNull(form.basic_salary);
+        const hra = numOrNull(form.hra);
+        const sda = numOrNull(form.special_duty_allowance);
+        if (basic == null && hra == null && sda == null) return null;
+        return (basic ?? 0) + (hra ?? 0) + (sda ?? 0);
+      })(),
       probation_end_date: dateOrNull(form.probation_end_date),
       airline_sector: form.airline_sector.trim(),
       travel_class: form.travel_class.trim(),
@@ -647,9 +696,11 @@ function EmployeesPage() {
             <Button variant="outline" onClick={() => download("/employees/export.xlsx", "employees.xlsx")}>
               <Download size={15} /> Export Excel
             </Button>
-            <Button variant="gradient" data-testid="btn-add-employee" onClick={openCreate}>
-              <Plus size={15} /> New employee
-            </Button>
+            {canWriteEmployees ? (
+              <Button variant="gradient" data-testid="btn-add-employee" onClick={openCreate}>
+                <Plus size={15} /> New employee
+              </Button>
+            ) : null}
           </>
         }
       />
@@ -692,20 +743,18 @@ function EmployeesPage() {
                 placeholder="Search code, name, CPR, passport, department…"
                 className="w-full max-w-md min-w-0"
               />
-              <Select
-                aria-label="Company"
-                value={company}
-                onChange={(e) => setCompany(e.target.value)}
-                className="w-48"
-                data-testid="filter-employee-company"
-              >
-                <option value="">All companies</option>
-                {companyOptions.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} ({c.code})
-                  </option>
-                ))}
-              </Select>
+              <div className="min-w-[11rem] w-52">
+                <MultiSelect
+                  options={companyOptions.map((c) => ({
+                    value: c.id,
+                    label: c.name || c.code,
+                  }))}
+                  values={company}
+                  onChange={setCompany}
+                  placeholder="All companies"
+                  data-testid="filter-employee-company"
+                />
+              </div>
               <Select
                 aria-label="Pay group"
                 value={payGroup}
@@ -725,30 +774,24 @@ function EmployeesPage() {
                   </option>
                 ))}
               </Select>
-              <Select
-                aria-label={t("filter.department")}
-                value={department}
-                onChange={(e) => setDepartment(e.target.value)}
-                className="w-44"
-                data-testid="filter-employee-department"
-              >
-                <option value="">{t("filter.allDepartments")}</option>
-                {deptFilterOptions.department.map((d) => (
-                  <option key={d} value={d}>{d}</option>
-                ))}
-              </Select>
-              <Select
-                aria-label={t("filter.empDepartment")}
-                value={empDepartment}
-                onChange={(e) => setEmpDepartment(e.target.value)}
-                className="w-44"
-                data-testid="filter-employee-emp-department"
-              >
-                <option value="">{t("filter.allEmpDepartments")}</option>
-                {deptFilterOptions.empDepartment.map((d) => (
-                  <option key={d} value={d}>{d}</option>
-                ))}
-              </Select>
+              <div className="min-w-[11rem] w-48">
+                <MultiSelect
+                  options={deptFilterOptions.department.map((d) => ({ value: d, label: d }))}
+                  values={department}
+                  onChange={setDepartment}
+                  placeholder={t("filter.allDepartments")}
+                  data-testid="filter-employee-department"
+                />
+              </div>
+              <div className="min-w-[11rem] w-48">
+                <MultiSelect
+                  options={deptFilterOptions.empDepartment.map((d) => ({ value: d, label: d }))}
+                  values={empDepartment}
+                  onChange={setEmpDepartment}
+                  placeholder={t("filter.allEmpDepartments")}
+                  data-testid="filter-employee-emp-department"
+                />
+              </div>
               <Select
                 aria-label={t("filter.status")}
                 value={status}
@@ -767,7 +810,14 @@ function EmployeesPage() {
           <div className="space-y-2 px-4 pb-3">
             <SavedViews
               scope="employees"
-              filters={{ search, department, empDepartment, company, payGroup, status }}
+              filters={{
+                search,
+                department: department.join(","),
+                empDepartment: empDepartment.join(","),
+                company: company.join(","),
+                payGroup,
+                status,
+              }}
               defaults={VIEW_DEFAULTS}
               onApply={applyView}
             />
@@ -791,7 +841,12 @@ function EmployeesPage() {
           ) : employees.isError ? (
             <ErrorState error={employees.error} onRetry={employees.refetch} />
           ) : filtered.length === 0 ? (
-            search.trim() || department || empDepartment || company || payGroup || status !== "all" ? (
+            search.trim() ||
+            department.length ||
+            empDepartment.length ||
+            company.length ||
+            payGroup ||
+            status !== "all" ? (
               <EmptyState
                 icon={<Users size={22} />}
                 title={t("empty.noResults.title")}
@@ -906,17 +961,19 @@ function EmployeesPage() {
                         role="group"
                         aria-label={`Actions for ${e.full_name}`}
                       >
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => openEdit(e)}
-                          title="Edit employee"
-                          aria-label={`Edit ${e.full_name}`}
-                          data-testid={`btn-edit-employee-${e.code}`}
-                        >
-                          <Pencil size={14} aria-hidden />
-                          <span className="sr-only">Edit</span>
-                        </Button>
+                        {canWriteEmployees ? (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => openEdit(e)}
+                            title="Edit employee"
+                            aria-label={`Edit ${e.full_name}`}
+                            data-testid={`btn-edit-employee-${e.code}`}
+                          >
+                            <Pencil size={14} aria-hidden />
+                            <span className="sr-only">Edit</span>
+                          </Button>
+                        ) : null}
                         <Button
                           variant="outline"
                           size="sm"
@@ -928,17 +985,19 @@ function EmployeesPage() {
                           <History size={14} aria-hidden />
                           <span className="sr-only">{t("employees.history")}</span>
                         </Button>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => setDeleting(e)}
-                          title="Delete employee"
-                          aria-label={`Delete ${e.full_name}`}
-                          data-testid={`btn-delete-employee-${e.code}`}
-                        >
-                          <Trash2 size={14} className="text-[var(--color-destructive)]" />
-                          <span className="sr-only">Delete</span>
-                        </Button>
+                        {canDeleteEmployees ? (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setDeleting(e)}
+                            title="Delete employee"
+                            aria-label={`Delete ${e.full_name}`}
+                            data-testid={`btn-delete-employee-${e.code}`}
+                          >
+                            <Trash2 size={14} className="text-[var(--color-destructive)]" />
+                            <span className="sr-only">Delete</span>
+                          </Button>
+                        ) : null}
                       </div>
                     </TD>
                   </TR>
@@ -1007,7 +1066,7 @@ function EmployeesPage() {
                   <option value="">Select company…</option>
                   {companyOptions.map((c) => (
                     <option key={c.id} value={c.id} disabled={!c.active && c.id !== form.company_id}>
-                      {c.name} ({c.code}){c.active ? "" : " · inactive"}
+                      {c.name || c.code}{c.active ? "" : " · inactive"}
                     </option>
                   ))}
                 </Select>
@@ -1196,8 +1255,54 @@ function EmployeesPage() {
                   <option value="terminated">Terminated</option>
                 </Select>
               </Field>
-              <Field label="Monthly salary (basic)">
-                <Input type="number" min="0" step="0.001" value={form.monthly_salary} onChange={set("monthly_salary")} />
+              <Field label="Basic" hint="Base pay (BHD)">
+                <Input
+                  type="number"
+                  min="0"
+                  step="0.001"
+                  value={form.basic_salary}
+                  onChange={set("basic_salary")}
+                  data-testid="employee-basic-salary"
+                />
+              </Field>
+              <Field label="HRA" hint="Housing rent allowance">
+                <Input
+                  type="number"
+                  min="0"
+                  step="0.001"
+                  value={form.hra}
+                  onChange={set("hra")}
+                  data-testid="employee-hra"
+                />
+              </Field>
+              <Field label="Special Duty Allowance">
+                <Input
+                  type="number"
+                  min="0"
+                  step="0.001"
+                  value={form.special_duty_allowance}
+                  onChange={set("special_duty_allowance")}
+                  data-testid="employee-special-duty"
+                />
+              </Field>
+              <Field label="Monthly total" hint="Basic + HRA + Special Duty (saved automatically)">
+                <Input
+                  type="number"
+                  min="0"
+                  step="0.001"
+                  readOnly
+                  value={(() => {
+                    const basic = form.basic_salary.trim() ? Number(form.basic_salary) : 0;
+                    const hra = form.hra.trim() ? Number(form.hra) : 0;
+                    const sda = form.special_duty_allowance.trim() ? Number(form.special_duty_allowance) : 0;
+                    if (!form.basic_salary.trim() && !form.hra.trim() && !form.special_duty_allowance.trim()) {
+                      return form.monthly_salary;
+                    }
+                    const total = basic + hra + sda;
+                    return Number.isFinite(total) ? String(total) : "";
+                  })()}
+                  data-testid="employee-monthly-total"
+                />
               </Field>
               {editing ? (
                 <Field label="Active">

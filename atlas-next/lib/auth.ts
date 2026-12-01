@@ -63,3 +63,29 @@ export function hasRole(me: Me | null, ...roles: string[]): boolean {
 export const isAdmin = (me: Me | null) => hasRole(me, "admin", "system_admin");
 export const canManage = (me: Me | null) =>
   hasRole(me, "admin", "system_admin", "hr", "hr_manager", "finance", "finance_manager", "manager");
+
+/** True when JWT has no ACL gate, or the object grants the activity. */
+export function canAcl(
+  me: Me | null,
+  kind: "screen" | "report",
+  key: string,
+  activity: "read" | "write" | "delete"
+): boolean {
+  if (!me) return false;
+  const acl = me.acl;
+  if (!acl || (!acl.screens && !acl.reports)) return true;
+  const bucket = kind === "screen" ? acl.screens : acl.reports;
+  return (bucket?.[key] ?? []).includes(activity);
+}
+
+export const canScreen = (
+  me: Me | null,
+  screen: string,
+  activity: "read" | "write" | "delete" = "read"
+) => canAcl(me, "screen", screen, activity);
+
+export const canReport = (
+  me: Me | null,
+  reportId: string,
+  activity: "read" | "write" | "delete" = "read"
+) => canAcl(me, "report", reportId, activity);

@@ -204,6 +204,7 @@ function Invoke-ChecksumDiagnostic {
             "package.json",
             "package-lock.json",
             ".env",
+            "atlas-next\package.json",
             "atlas-hcm-next\package.json",
             "database\ATLAS_HCM_SQL_Objects.sql"
         ) | ForEach-Object {
@@ -248,7 +249,7 @@ function New-AtlasPatchDependencyReport {
         [pscustomobject]@{ element = "ATLAS update EXE"; dependsOn = "WiX Burn chain"; reason = "Runs preflight, MSI file replacement, and finalize verification in order."; verification = "Burn chain exit code and update-finalize log" },
         [pscustomobject]@{ element = "Patched application files"; dependsOn = "ATLAS application MSI"; reason = "MSI owns overwrite/repair semantics for installed payload files."; verification = "atlas-payload-manifest.json SHA256 audit" },
         [pscustomobject]@{ element = "Backend service"; dependsOn = "server.js, package.json, node_modules, runtime node.exe"; reason = "Node process needs the packaged runtime and dependencies to serve APIs on the configured port."; verification = "http://127.0.0.1:$PortNumber/api/health" },
-        [pscustomobject]@{ element = "Frontend UI"; dependsOn = "atlas-hcm-next build output and static assets"; reason = "Express serves the built frontend through the existing port and route configuration."; verification = "root page 200 plus static CSS/JS asset checks" },
+        [pscustomobject]@{ element = "Frontend UI"; dependsOn = "atlas-next build output and static assets"; reason = "Express serves the built frontend through the existing port and route configuration."; verification = "root page 200 plus static CSS/JS asset checks" },
         [pscustomobject]@{ element = "Database repair"; dependsOn = "existing .env, registry MSSQL settings, database SQL scripts"; reason = "Patch must preserve the installed database connection and apply only repair-safe objects."; verification = "database object repair log and health database=connected" },
         [pscustomobject]@{ element = "Startup task"; dependsOn = "Install-ATLAS-StartupTask.ps1 and preserved install root"; reason = "Patch restarts ATLAS without changing ports or customer data."; verification = "startup task refresh and health endpoint" },
         [pscustomobject]@{ element = "Rollback evidence"; dependsOn = "Backup folder and install_debug.log"; reason = "Support needs exact copied/replaced file evidence if a machine differs."; verification = "Backup path, checksum diagnostic, and payload audit CSV" }
@@ -1760,7 +1761,11 @@ function Assert-SelfServicePatchInstalled {
         [int]$PortNumber
     )
     $serverPath = Join-Path $InstallPath "server.js"
-    $frontendPath = Join-Path $InstallPath "atlas-hcm-next\out"
+    $frontendPath = Join-Path $InstallPath "atlas-next\out"
+    if (-not (Test-Path -LiteralPath $frontendPath)) {
+        $legacyFrontend = Join-Path $InstallPath "atlas-hcm-next\out"
+        if (Test-Path -LiteralPath $legacyFrontend) { $frontendPath = $legacyFrontend }
+    }
     if (-not (Test-Path -LiteralPath $serverPath)) {
         throw "Self-service patch verification failed: server.js is missing from $InstallPath."
     }

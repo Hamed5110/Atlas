@@ -1,0 +1,59 @@
+# ATLAS HCM WhatsApp gateway — Evolution API 2.3.7 (no host Node/PostgreSQL required).
+# Research: official Evolution image runs `npm run start:prod`; Postgres + Redis co-located.
+# Host port defaults to 8080 (override with EVOLUTION_HOST_PORT). Bound to 127.0.0.1 only.
+services:
+  evolution-api:
+    container_name: atlas-evolution-api
+    image: evoapicloud/evolution-api:v2.3.7
+    restart: unless-stopped
+    depends_on:
+      evolution-postgres:
+        condition: service_healthy
+      evolution-redis:
+        condition: service_started
+    ports:
+      - "127.0.0.1:${EVOLUTION_HOST_PORT:-8080}:8080"
+    env_file:
+      - .env
+    volumes:
+      - evolution_instances:/evolution/instances
+    networks:
+      - atlas-evolution-net
+
+  evolution-postgres:
+    container_name: atlas-evolution-postgres
+    image: postgres:15
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DATABASE:-evolution}
+      POSTGRES_USER: ${POSTGRES_USERNAME:-evolution}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - evolution_postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      - atlas-evolution-net
+
+  evolution-redis:
+    container_name: atlas-evolution-redis
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+      - evolution_redis:/data
+    networks:
+      - atlas-evolution-net
+
+volumes:
+  evolution_instances:
+  evolution_postgres:
+  evolution_redis:
+
+networks:
+  atlas-evolution-net:
+    name: atlas-evolution-net
+    driver: bridge

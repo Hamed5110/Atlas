@@ -67,7 +67,6 @@ assertIncludesAll(
   plan,
   [
     "server.js",
-    "atlas-hcm-next/app/page.tsx",
     "release/atlas-release-manifest.json",
     "/api/year-end/close",
     "/api/year-end/history",
@@ -75,6 +74,11 @@ assertIncludesAll(
     "/api/airfare-entitlement/reconciliation",
   ],
   "source and API boundaries"
+);
+
+assert.ok(
+  plan.includes("atlas-next/app/page.tsx") || plan.includes("atlas-hcm-next/app/page.tsx"),
+  "source and API boundaries missing required contract text: atlas-next (or legacy atlas-hcm-next) app/page.tsx"
 );
 
 assertIncludesAll(

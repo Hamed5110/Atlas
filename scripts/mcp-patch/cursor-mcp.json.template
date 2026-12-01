@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "atlas-hcm": {
+      "url": "__ATLAS_MCP_URL__",
+      "headers": {
+        "Authorization": "Bearer __ATLAS_MCP_API_KEY__"
+      }
+    }
+  }
+}

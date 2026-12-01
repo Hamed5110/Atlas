@@ -17,11 +17,19 @@ import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { ExcelToolbar } from "@/components/excel-toolbar";
 
+type Activity = "read" | "write" | "delete";
+const ACTIVITIES: Activity[] = ["read", "write", "delete"];
+
 interface ModuleInfo {
   id: string;
   label: string;
   screens: string[];
   endpoints: number;
+}
+
+interface ReportInfo {
+  id: string;
+  label: string;
 }
 
 interface RoleInfo {
@@ -33,30 +41,73 @@ interface RoleInfo {
   access: Record<string, number>;
   base_roles?: string[];
   denied_modules?: string[];
+  screen_acl?: Record<string, string[]>;
+  report_acl?: Record<string, string[]>;
   active?: boolean;
+}
+
+interface RoleTemplate {
+  id: string;
+  name: string;
+  description: string;
+  base_roles: string[];
+  denied_modules: string[];
+  screen_acl?: Record<string, string[]>;
+  report_acl?: Record<string, string[]>;
 }
 
 interface RolesResponse {
   builtin: RoleInfo[];
   custom: RoleInfo[];
   modules: ModuleInfo[];
+  templates?: RoleTemplate[];
+  reports?: ReportInfo[];
+  activities?: string[];
 }
+
+type AclMap = Record<string, Set<Activity>>;
 
 interface RoleForm {
   name: string;
   description: string;
   base: Set<string>;
-  denied: Set<string>;
+  screenAcl: AclMap;
+  reportAcl: AclMap;
   active: boolean;
+  tab: "screens" | "reports";
 }
 
 const EMPTY_FORM: RoleForm = {
   name: "",
   description: "",
   base: new Set(["HR_MANAGER"]),
-  denied: new Set(),
+  screenAcl: {},
+  reportAcl: {},
   active: true,
+  tab: "screens",
 };
+
+function toAclMap(raw?: Record<string, string[]>): AclMap {
+  const out: AclMap = {};
+  for (const [key, acts] of Object.entries(raw ?? {})) {
+    out[key] = new Set(acts.filter((a): a is Activity => ACTIVITIES.includes(a as Activity)));
+  }
+  return out;
+}
+
+function fromAclMap(map: AclMap): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const [key, acts] of Object.entries(map)) {
+    const list = ACTIVITIES.filter((a) => acts.has(a));
+    if (list.length) out[key] = list;
+  }
+  return out;
+}
+
+function screenLabel(path: string): string {
+  const leaf = path.split("/").filter(Boolean).pop() ?? path;
+  return leaf.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
 
 /** Endpoints a role reaches in a module: full, partial, or none. */
 function AccessCell({ granted, total }: { granted: number; total: number }) {
@@ -83,6 +134,55 @@ function AccessCell({ granted, total }: { granted: number; total: number }) {
   );
 }
 
+function AclRow({
+  id,
+  label,
+  acl,
+  onToggle,
+}: {
+  id: string;
+  label: string;
+  acl: AclMap;
+  onToggle: (id: string, activity: Activity) => void;
+}) {
+  const acts = acl[id] ?? new Set<Activity>();
+  const hasRead = acts.has("read");
+  return (
+    <div
+      className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-border)] px-3 py-2"
+      data-testid={`acl-row-${id}`}
+    >
+      <span className="truncate text-sm font-medium" title={id}>
+        {label}
+      </span>
+      <div className="flex items-center gap-3">
+        {ACTIVITIES.map((activity) => {
+          const checked = acts.has(activity);
+          const disabled = activity !== "read" && !hasRead && !checked;
+          return (
+            <label
+              key={activity}
+              className={cn(
+                "flex items-center gap-1 text-xs capitalize",
+                disabled ? "opacity-40" : "cursor-pointer"
+              )}
+            >
+              <input
+                type="checkbox"
+                checked={checked}
+                disabled={disabled}
+                onChange={() => onToggle(id, activity)}
+                aria-label={`${activity} ${label}`}
+              />
+              {activity}
+            </label>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function RolesPage() {
   const t = useT();
   const queryClient = useQueryClient();
@@ -95,22 +195,71 @@ function RolesPage() {
   const modules = roles.data?.modules ?? [];
   const builtin = roles.data?.builtin ?? [];
   const custom = roles.data?.custom ?? [];
+  const templates = roles.data?.templates ?? [];
+  const reportCatalog = roles.data?.reports ?? [];
 
-  /** Modules reachable by the chosen base roles: only these can be removed. */
   const baseModules = useMemo(
     () =>
       modules.filter((m) => builtin.some((r) => form.base.has(r.code) && (r.access[m.id] ?? 0) > 0)),
     [modules, builtin, form.base]
   );
 
+  const fillFullAcl = (mods: ModuleInfo[], reports: ReportInfo[]): Pick<RoleForm, "screenAcl" | "reportAcl"> => {
+    const screenAcl: AclMap = {};
+    for (const m of mods) {
+      for (const s of m.screens) screenAcl[s] = new Set(ACTIVITIES);
+    }
+    const reportAcl: AclMap = {};
+    for (const r of reports) reportAcl[r.id] = new Set<Activity>(["read"]);
+    return { screenAcl, reportAcl };
+  };
+
   const openCreate = (copyOf?: RoleInfo) => {
     setEditing(null);
+    const base = new Set(
+      copyOf ? (copyOf.builtin ? [copyOf.code] : copyOf.base_roles ?? []) : ["HR_MANAGER"]
+    );
+    const reachable = modules.filter((m) =>
+      builtin.some((r) => base.has(r.code) && (r.access[m.id] ?? 0) > 0)
+    );
+    let screenAcl = toAclMap(copyOf?.screen_acl);
+    let reportAcl = toAclMap(copyOf?.report_acl);
+    if (!copyOf) {
+      const full = fillFullAcl(reachable, reportCatalog);
+      screenAcl = full.screenAcl;
+      reportAcl = full.reportAcl;
+    } else if (copyOf.builtin) {
+      const full = fillFullAcl(reachable, reportCatalog);
+      screenAcl = full.screenAcl;
+      reportAcl = full.reportAcl;
+    } else if (!Object.keys(screenAcl).length && copyOf.denied_modules?.length) {
+      const kept = reachable.filter((m) => !copyOf.denied_modules!.includes(m.id));
+      const full = fillFullAcl(kept, copyOf.denied_modules.includes("reports") ? [] : reportCatalog);
+      screenAcl = full.screenAcl;
+      reportAcl = full.reportAcl;
+    }
     setForm({
       name: copyOf ? `${copyOf.name} (copy)` : "",
       description: copyOf?.description ?? "",
-      base: new Set(copyOf ? (copyOf.builtin ? [copyOf.code] : copyOf.base_roles ?? []) : ["HR_MANAGER"]),
-      denied: new Set(copyOf?.denied_modules ?? []),
+      base,
+      screenAcl,
+      reportAcl,
       active: true,
+      tab: "screens",
+    });
+    setOpen(true);
+  };
+
+  const openFromTemplate = (tpl: RoleTemplate) => {
+    setEditing(null);
+    setForm({
+      name: tpl.name,
+      description: tpl.description,
+      base: new Set(tpl.base_roles),
+      screenAcl: toAclMap(tpl.screen_acl),
+      reportAcl: toAclMap(tpl.report_acl),
+      active: true,
+      tab: "screens",
     });
     setOpen(true);
   };
@@ -121,8 +270,10 @@ function RolesPage() {
       name: role.name,
       description: role.description,
       base: new Set(role.base_roles ?? []),
-      denied: new Set(role.denied_modules ?? []),
+      screenAcl: toAclMap(role.screen_acl),
+      reportAcl: toAclMap(role.report_acl),
       active: role.active ?? true,
+      tab: "screens",
     });
     setOpen(true);
   };
@@ -133,7 +284,8 @@ function RolesPage() {
         name: form.name.trim(),
         description: form.description.trim(),
         base_roles: [...form.base],
-        denied_modules: [...form.denied].filter((id) => baseModules.some((m) => m.id === id)),
+        screen_acl: fromAclMap(form.screenAcl),
+        report_acl: fromAclMap(form.reportAcl),
         active: form.active,
       };
       return editing
@@ -161,12 +313,49 @@ function RolesPage() {
     onError: (err) => toast.error("Delete failed", errorMessage(err)),
   });
 
-  const toggle = (key: "base" | "denied", id: string) =>
+  const toggleBase = (id: string) =>
     setForm((f) => {
-      const next = new Set(f[key]);
+      const next = new Set(f.base);
       if (next.has(id)) next.delete(id);
       else next.add(id);
-      return { ...f, [key]: next };
+      return { ...f, base: next };
+    });
+
+  const toggleAcl = (bucket: "screenAcl" | "reportAcl", id: string, activity: Activity) =>
+    setForm((f) => {
+      const map = { ...f[bucket] };
+      const acts = new Set(map[id] ?? []);
+      if (acts.has(activity)) {
+        acts.delete(activity);
+        if (activity === "read") {
+          acts.delete("write");
+          acts.delete("delete");
+        }
+      } else {
+        acts.add(activity);
+        if (activity !== "read") acts.add("read");
+      }
+      if (acts.size === 0) delete map[id];
+      else map[id] = acts;
+      return { ...f, [bucket]: map };
+    });
+
+  const setGroupReadAll = (module: ModuleInfo) =>
+    setForm((f) => {
+      const map = { ...f.screenAcl };
+      for (const s of module.screens) {
+        const acts = new Set(map[s] ?? []);
+        acts.add("read");
+        map[s] = acts;
+      }
+      return { ...f, screenAcl: map };
+    });
+
+  const clearGroup = (module: ModuleInfo) =>
+    setForm((f) => {
+      const map = { ...f.screenAcl };
+      for (const s of module.screens) delete map[s];
+      return { ...f, screenAcl: map };
     });
 
   const missing = [
@@ -196,12 +385,38 @@ function RolesPage() {
         <ErrorState error={roles.error} onRetry={roles.refetch} />
       ) : (
         <div className="space-y-4">
+          {templates.length > 0 ? (
+            <Card data-testid="role-templates">
+              <CardHeader>
+                <CardTitle>Create from template</CardTitle>
+                <CardDescription>
+                  SAP-style job templates — one click opens a custom role you can tailor with Read / Write / Delete
+                  per screen and report. Finance Mark-paid stays separate from HR Approve.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                {templates.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    data-testid={`template-${tpl.id}`}
+                    onClick={() => openFromTemplate(tpl)}
+                    className="rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] p-4 text-start transition-colors hover:border-[var(--color-primary)] cursor-pointer"
+                  >
+                    <p className="font-semibold">{tpl.name}</p>
+                    <p className="mt-1 text-xs text-[var(--color-muted-foreground)]">{tpl.description}</p>
+                  </button>
+                ))}
+              </CardContent>
+            </Card>
+          ) : null}
+
           <Card>
             <CardHeader>
               <CardTitle>Roles</CardTitle>
               <CardDescription>
-                Built-in roles are fixed. Make a custom role by copying the closest built-in role and removing
-                what the job does not need — removed modules are blocked by the server, not just hidden.
+                Built-in roles are the ceiling. Custom roles grant Read / Write / Delete per screen and per report
+                (SAP ACTVT 03 / 01+02 / 06). The server enforces ACL — not just the menu.
               </CardDescription>
             </CardHeader>
             <CardContent className="grid gap-3 md:grid-cols-2 xl:grid-cols-3" data-testid="roles-list">
@@ -228,13 +443,9 @@ function RolesPage() {
                   </div>
                   <p className="text-xs text-[var(--color-muted-foreground)]">{role.description || "—"}</p>
                   {!role.builtin ? (
-                    <p className="text-xs">
-                      Copy of {(role.base_roles ?? []).map((c) => builtin.find((b) => b.code === c)?.name ?? c).join(" + ")}
-                      {role.denied_modules?.length
-                        ? ` · removed: ${role.denied_modules
-                            .map((id) => modules.find((m) => m.id === id)?.label ?? id)
-                            .join(", ")}`
-                        : ""}
+                    <p className="text-xs text-[var(--color-muted-foreground)]">
+                      {Object.keys(role.screen_acl ?? {}).length} screens · {Object.keys(role.report_acl ?? {}).length}{" "}
+                      reports
                     </p>
                   ) : null}
                   <div className="mt-auto flex items-center justify-between pt-1">
@@ -266,8 +477,7 @@ function RolesPage() {
             <CardHeader>
               <CardTitle>Permission matrix</CardTitle>
               <CardDescription>
-                Read from the live API: “Full” means every action in the module, a fraction means some actions
-                (for example view but not delete).
+                Live API endpoint reach by built-in ceiling. Custom ACL further trims Read / Write / Delete per screen.
               </CardDescription>
             </CardHeader>
             <CardContent className="p-0">
@@ -307,7 +517,8 @@ function RolesPage() {
         open={open}
         onClose={() => setOpen(false)}
         title={editing ? `Edit ${editing.name}` : "New role"}
-        description="Start from the closest built-in role, then untick modules this job should not use."
+        description="Copy a built-in ceiling, then set Read / Write / Delete per screen and report (SAP ACTVT-style)."
+        size="wide"
         footer={
           <>
             {missing.length ? (
@@ -373,7 +584,7 @@ function RolesPage() {
                     type="button"
                     aria-pressed={on}
                     data-testid={`base-${r.code}`}
-                    onClick={() => toggle("base", r.code)}
+                    onClick={() => toggleBase(r.code)}
                     className={cn(
                       "h-9 rounded-full border px-3 text-sm font-medium transition-colors cursor-pointer",
                       on
@@ -388,34 +599,82 @@ function RolesPage() {
             </div>
           </div>
 
-          <div>
-            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-[var(--color-muted-foreground)]">
-              Modules this role can use
-              <span className="ms-2 font-normal normal-case tracking-normal">Untick to remove.</span>
-            </p>
-            {baseModules.length === 0 ? (
-              <p className="text-xs text-[var(--color-muted-foreground)]">Pick a built-in role first.</p>
-            ) : (
-              <div className="grid gap-2 sm:grid-cols-2" role="group" aria-label="Modules">
-                {baseModules.map((m) => {
-                  const kept = !form.denied.has(m.id);
-                  return (
-                    <label
-                      key={m.id}
-                      data-testid={`module-${m.id}`}
-                      className={cn(
-                        "flex cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] border px-3 py-2 text-sm",
-                        kept ? "border-[var(--color-border)]" : "border-dashed border-[var(--color-destructive)] text-[var(--color-muted-foreground)] line-through"
-                      )}
-                    >
-                      <input type="checkbox" checked={kept} onChange={() => toggle("denied", m.id)} />
-                      {m.label}
-                    </label>
-                  );
-                })}
-              </div>
-            )}
+          <div className="flex gap-2 border-b border-[var(--color-border)] pb-2">
+            {(["screens", "reports"] as const).map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                onClick={() => setForm((f) => ({ ...f, tab }))}
+                className={cn(
+                  "h-8 rounded-[var(--radius-sm)] px-3 text-sm font-semibold capitalize cursor-pointer",
+                  form.tab === tab
+                    ? "bg-[var(--color-primary-muted)] text-[var(--color-primary)]"
+                    : "text-[var(--color-muted-foreground)]"
+                )}
+              >
+                {tab}
+              </button>
+            ))}
           </div>
+
+          {form.tab === "screens" ? (
+            <div className="max-h-[22rem] space-y-4 overflow-y-auto pr-1" data-testid="acl-screens">
+              {baseModules.length === 0 ? (
+                <p className="text-xs text-[var(--color-muted-foreground)]">Pick a built-in role first.</p>
+              ) : (
+                baseModules.map((m) => (
+                  <div key={m.id} className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-semibold uppercase tracking-wide text-[var(--color-muted-foreground)]">
+                        {m.label}
+                      </p>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          className="text-xs font-semibold text-[var(--color-primary)] cursor-pointer"
+                          onClick={() => setGroupReadAll(m)}
+                        >
+                          Read all
+                        </button>
+                        <button
+                          type="button"
+                          className="text-xs font-semibold text-[var(--color-muted-foreground)] cursor-pointer"
+                          onClick={() => clearGroup(m)}
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    </div>
+                    {m.screens.map((s) => (
+                      <AclRow
+                        key={s}
+                        id={s}
+                        label={screenLabel(s)}
+                        acl={form.screenAcl}
+                        onToggle={(id, activity) => toggleAcl("screenAcl", id, activity)}
+                      />
+                    ))}
+                  </div>
+                ))
+              )}
+            </div>
+          ) : (
+            <div className="max-h-[22rem] space-y-2 overflow-y-auto pr-1" data-testid="acl-reports">
+              {reportCatalog.length === 0 ? (
+                <p className="text-xs text-[var(--color-muted-foreground)]">No reports in catalog.</p>
+              ) : (
+                reportCatalog.map((r) => (
+                  <AclRow
+                    key={r.id}
+                    id={r.id}
+                    label={r.label}
+                    acl={form.reportAcl}
+                    onToggle={(id, activity) => toggleAcl("reportAcl", id, activity)}
+                  />
+                ))
+              )}
+            </div>
+          )}
         </div>
       </Dialog>
 

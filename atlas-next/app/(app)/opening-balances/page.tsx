@@ -14,6 +14,7 @@ import { TableSkeleton } from "@/components/ui/skeleton";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
 import { api, download, errorMessage } from "@/lib/api";
+import { fetchEmployeesMaster } from "@/lib/employees-master";
 import { money, num } from "@/lib/format";
 import { useT } from "@/lib/i18n";
 import type { Employee, OpeningBalance } from "@/lib/types";
@@ -39,8 +40,8 @@ function OpeningBalancesPage() {
     queryFn: () => api<OpeningBalance[]>("/opening-balances?limit=500"),
   });
   const employees = useQuery({
-    queryKey: ["employees", "all"],
-    queryFn: () => api<Employee[]>("/employees?limit=500"),
+    queryKey: ["employees-master", "all-companies", "full_name", ""],
+    queryFn: () => fetchEmployeesMaster(),
   });
 
   const filtered = useMemo(() => {

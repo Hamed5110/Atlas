@@ -20,6 +20,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input, Select } from "@/components/ui/input";
 import { ErrorState, PageHeader } from "@/components/ui/primitives";
 import { toast } from "@/components/ui/toast";
+import { AllocationWhatsAppDesk } from "@/components/allocation-whatsapp-desk";
 import { CompanyProfileCard } from "@/components/company-profile-card";
 import { ThemeOptions } from "@/components/theme-picker";
 import { WhatsAppConnectionPanel } from "@/components/whatsapp-connection-panel";
@@ -213,6 +214,14 @@ function SettingsPage() {
         }
       />
 
+      <p className="text-sm text-[var(--color-muted-foreground)]" data-testid="rules-vs-roles-hint">
+        These settings are business policy (what the system does). Who may change them is controlled under{" "}
+        <a href="/roles" className="font-semibold text-[var(--color-primary)] underline-offset-2 hover:underline">
+          Roles &amp; Permissions
+        </a>
+        , not here.
+      </p>
+
       <Card data-testid="card-appearance">
         <CardHeader>
           <CardTitle>{t("theme.title")}</CardTitle>
@@ -226,6 +235,8 @@ function SettingsPage() {
       <CompanyProfileCard />
 
       <WhatsAppConnectionPanel />
+
+      <AllocationWhatsAppDesk />
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[260px_minmax(0,1fr)]">
         <Card className="h-fit lg:sticky lg:top-6">

@@ -30,6 +30,7 @@ import { EmptyState, ErrorState, PageHeader, SearchInput, StatCard } from "@/com
 import { TableSkeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/toast";
 import { api, ApiError, errorMessage } from "@/lib/api";
+import { fetchEmployeesMaster } from "@/lib/employees-master";
 import { useAuth } from "@/lib/auth";
 import {
   essActor,
@@ -135,8 +136,8 @@ function EssPage() {
     document.getElementById(`ess-request-${deepRequest}`)?.scrollIntoView({ block: "center" });
   }, [deepRequest, requests.data]);
   const employees = useQuery({
-    queryKey: ["employees", "all"],
-    queryFn: () => api<Employee[]>("/employees?limit=500"),
+    queryKey: ["employees-master", "all-companies", "full_name", ""],
+    queryFn: () => fetchEmployeesMaster(),
   });
 
   const employeeById = useMemo(

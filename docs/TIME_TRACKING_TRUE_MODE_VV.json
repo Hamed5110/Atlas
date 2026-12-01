@@ -1,0 +1,58 @@
+{
+  "mode": "true-live",
+  "checks": [
+    {
+      "name": "RT-L00_api_health",
+      "ok": true,
+      "detail": "{\"status\":\"ok\",\"version\":\"1.0.0\",\"port\":\"3389\"}"
+    },
+    {
+      "name": "RT-L01_login",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "RT-L02_identity",
+      "ok": true,
+      "detail": "DEFAULT 11111111-1111-1111-1111-111111111111"
+    },
+    {
+      "name": "RT-L03_connection",
+      "ok": true,
+      "detail": "host=192.168.15.10 db=etimetracklite1 user=sa pwd_set=True"
+    },
+    {
+      "name": "RT-L04_test_connection",
+      "ok": false,
+      "detail": "ok=False code=network_unreachable err=('08001', '[08001] [Microsoft][ODBC Driver 18 for SQL Server]TCP Provider: The wait operation timed out.\\r\\n (258) (SQLDriverConnect); [08001] [Microsoft][ODBC ",
+      "hint": "Cannot reach SQL Server (host/port/firewall/VLAN). Confirm Host IP and port 1433, and that this PC is on the biometric network."
+    },
+    {
+      "name": "RT-L05_sync",
+      "ok": true,
+      "detail": "HTTP 200 ok=True fetched=771 inserted=744 rejected=27 err="
+    },
+    {
+      "name": "RT-L06_sync_runs",
+      "ok": true,
+      "detail": "status=success err= fetched=771"
+    },
+    {
+      "name": "RT-L07_health",
+      "ok": true,
+      "detail": "failures=0 last_success=2026-09-14T07:16:28.282797+00:00 watermark=423823"
+    },
+    {
+      "name": "RT-L08_attendance",
+      "ok": true,
+      "detail": "rows=50 with_first_in=37"
+    }
+  ],
+  "verdict": "GREEN",
+  "summary": {
+    "test_ok": false,
+    "sync_ok": true,
+    "with_first_in": 37,
+    "failures": 0
+  }
+}

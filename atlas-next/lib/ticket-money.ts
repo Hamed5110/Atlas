@@ -144,8 +144,13 @@ export function settlementKpis(
 } {
   const fare = bhd3(Math.max(0, ticketAmount));
   const pot = bhd3(Math.max(0, availableFund));
+  // Normalize legacy LOAN → CONVERT_TO_LOAN (same as settlementOptionFromHandling).
+  const raw = String(option || "").trim().toUpperCase();
+  const normalized = raw === "LOAN" ? "CONVERT_TO_LOAN" : raw;
   // Unknown / unset option behaves like the backend default: Self paid.
-  const opt: SettlementOption = VALID_OPTIONS.has(option) ? (option as SettlementOption) : "SELF_PAID";
+  const opt: SettlementOption = VALID_OPTIONS.has(normalized)
+    ? (normalized as SettlementOption)
+    : "SELF_PAID";
   const gap = bhd3(Math.max(0, fare - pot));
 
   let companyPays = 0;
@@ -194,4 +199,34 @@ export function ticketPayBreakdown(ticket: TicketMoneyRow): TicketPayBreakdown {
   // overwritten by the per-option overrides, so one table covers every row.
   const kpis = settlementKpis(ticketAmount, availableFund, option);
   return { ticketAmount, availableFund, ...kpis, option };
+}
+
+/**
+ * Edit-mode Settlement / Entitlement desk.
+ *
+ * Research (FX snapshot / Kerdora override / Arabesque stale-calc):
+ * an issued ticket is a financial snapshot. Opening Edit must not replace
+ * Loan / Company pays / Entitlement with a live preview against the
+ * *depleted* pot (the ticket already drew). Pin the issued pot; only the
+ * fare and payment option the operator changes recompute the KPIs.
+ *
+ * @param fareOverride - current form fare; falls back to issued fare
+ * @param optionOverride - current payment option; falls back to stored handling
+ */
+export function editSettlementDesk(
+  ticket: TicketMoneyRow,
+  fareOverride?: number | null,
+  optionOverride?: string | null
+): TicketPayBreakdown {
+  const pot = ticketAvailableFund(ticket);
+  const fareRaw = fareOverride != null ? Number(fareOverride) : NaN;
+  const fare =
+    Number.isFinite(fareRaw) && fareRaw > 0 ? bhd3(fareRaw) : allocationTicketFare(ticket);
+  const option = settlementOptionFromHandling(
+    optionOverride != null && String(optionOverride).trim()
+      ? optionOverride
+      : ticket.excess_handling
+  );
+  const kpis = settlementKpis(fare, pot, option);
+  return { ticketAmount: fare, availableFund: pot, ...kpis, option };
 }

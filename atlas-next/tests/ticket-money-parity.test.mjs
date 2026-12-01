@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   allocationTicketFare,
   drawnAmount,
+  editSettlementDesk,
   settlementKpis,
   ticketAvailableFund,
   ticketPayBreakdown,
@@ -113,8 +114,15 @@ test("unknown / blank option falls back to SELF_PAID (backend default)", () => {
     settlementKpis(FARE, POT, "SELF_PAID"),
   );
   assert.deepEqual(
-    settlementKpis(FARE, POT, "LOAN"), // legacy handling token
+    settlementKpis(FARE, POT, "NOT_A_REAL_OPTION"),
     settlementKpis(FARE, POT, "SELF_PAID"),
+  );
+});
+
+test("legacy LOAN token maps to CONVERT_TO_LOAN in settlementKpis", () => {
+  assert.deepEqual(
+    settlementKpis(FARE, POT, "LOAN"),
+    settlementKpis(FARE, POT, "CONVERT_TO_LOAN"),
   );
 });
 
@@ -181,4 +189,36 @@ test("ticketPayBreakdown: legacy ENTITLEMENT row keeps the top-up visible", () =
   assert.equal(pay.deduction, 100);
   assert.equal(pay.netAmount, bhd3(pay.deduction + pay.companyPays));
   assert.equal(pay.netAmount, 120); // drawn 100 + top-up 20 = fare
+});
+
+test("editSettlementDesk: pin issued pot — loan stays until fare/option changes", () => {
+  const issued = {
+    ticket_cost: "120.000",
+    entitlement: "100.000",
+    excess_handling: "CONVERT_TO_LOAN",
+    excess_amount: "20.000",
+  };
+  // Open Edit with no overrides → same as issued snapshot (not a depleted live pot).
+  const open = editSettlementDesk(issued);
+  assert.equal(open.availableFund, 100);
+  assert.equal(open.loanAmount, 20);
+  assert.equal(open.employeePays, 0);
+  assert.equal(open.option, "CONVERT_TO_LOAN");
+
+  // Operator raises fare → loan grows; pot stays issued 100.
+  const fareUp = editSettlementDesk(issued, 150, "CONVERT_TO_LOAN");
+  assert.equal(fareUp.availableFund, 100);
+  assert.equal(fareUp.loanAmount, 50);
+  assert.equal(fareUp.deduction, 100);
+
+  // Operator switches to Self paid → loan clears; pot still issued.
+  const selfPaid = editSettlementDesk(issued, 120, "SELF_PAID");
+  assert.equal(selfPaid.availableFund, 100);
+  assert.equal(selfPaid.loanAmount, 0);
+  assert.equal(selfPaid.employeePays, 20);
+
+  // Empty option override keeps stored handling (do not auto-flip to Self paid).
+  const keep = editSettlementDesk(issued, 120, "");
+  assert.equal(keep.option, "CONVERT_TO_LOAN");
+  assert.equal(keep.loanAmount, 20);
 });

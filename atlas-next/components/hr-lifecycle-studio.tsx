@@ -18,6 +18,7 @@ import { TableSkeleton } from "@/components/ui/skeleton";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
 import { api, ApiError, authedFetch, download, errorMessage } from "@/lib/api";
+import { fetchEmployeesMaster } from "@/lib/employees-master";
 import { canManage, useAuth } from "@/lib/auth";
 import { fmtDateTime, titleCase, todayLocal } from "@/lib/format";
 import type { Employee } from "@/lib/types";
@@ -148,8 +149,8 @@ export function HrLifecycleStudio({ kind }: { kind: LifecycleKind }) {
     queryFn: () => api<{ forms: FormDef[] }>(`/hr-lifecycle/forms?kind=${kind}`),
   });
   const employees = useQuery({
-    queryKey: ["employees", "all"],
-    queryFn: () => api<Employee[]>("/employees?limit=500"),
+    queryKey: ["employees-master", "all-companies", "full_name", ""],
+    queryFn: () => fetchEmployeesMaster(),
   });
   const docs = useQuery({
     queryKey: ["documents", kind],

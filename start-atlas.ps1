@@ -1,5 +1,8 @@
 $ErrorActionPreference = "Stop"
 
+Write-Host "DISABLED 2026-10-22: legacy Node :3355 stack retired (it used separate databases). Use http://FOCUSSERVER:3389 (FastAPI, MSSQL HCM_Airfare_Management)." -ForegroundColor Yellow
+exit 1
+
 Set-Location $PSScriptRoot
 
 if (-not (Test-Path ".env")) {

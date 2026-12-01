@@ -2,6 +2,12 @@
 # Adapted from ATLAS_HCM_Port_3389_Fix_Prompt.md:
 #   FastAPI already owns :3389 - do NOT replace it with npx serve.
 #   Build atlas-next -> deploy web_dist_next -> count testids -> list specs -> smoke + year-end.
+# Deterministic deploy: build -> mirror -> (optional -RestartService) -> verify NEW UI tokens live.
+# Legacy UI (interface\web_dist, atlas-hcm-next\out, Node :3355) must stay absent/off.
+
+param(
+  [switch]$RestartService  # restart "HCM Airfare API 3389" task after mirror (not needed for static content)
+)
 
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
@@ -38,6 +44,24 @@ robocopy $OutDir $DeployDir /MIR /NFL /NDL /NJH /NJS | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy failed with exit $LASTEXITCODE" }
 $script:LASTEXITCODE = 0
 
+Write-Host "== Phase 1c: legacy UI must stay neutralized ==" -ForegroundColor Cyan
+$legacyWebDist = "C:\HCM Airfare\src\airfare_management\interface\web_dist"
+if (Test-Path $legacyWebDist) { throw "Legacy web_dist resurfaced at $legacyWebDist - archive it before deploy" }
+if (Test-Path (Join-Path $Root "atlas-hcm-next\out")) { throw "Legacy atlas-hcm-next\out resurfaced - archive it before deploy" }
+if ($RestartService) {
+  Write-Host "Restarting scheduled task 'HCM Airfare API 3389'..."
+  Stop-ScheduledTask -TaskName "HCM Airfare API 3389" -ErrorAction SilentlyContinue
+  Get-NetTCPConnection -LocalPort 3389 -State Listen -ErrorAction SilentlyContinue |
+    ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }
+  Start-ScheduledTask -TaskName "HCM Airfare API 3389"
+  $up = $false
+  for ($i = 1; $i -le 45; $i++) {
+    if (Get-NetTCPConnection -LocalPort 3389 -State Listen -ErrorAction SilentlyContinue) { $up = $true; break }
+    Start-Sleep -Seconds 2
+  }
+  if (-not $up) { throw "Port 3389 did not come back after restart" }
+}
+
 Write-Host "== Phase 2: data-testid count in production build (>= 50) ==" -ForegroundColor Cyan
 $testidHits = 0
 Get-ChildItem -Path $OutDir -Recurse -Include *.html,*.js | ForEach-Object {
@@ -52,6 +76,16 @@ if ($testidHits -lt 50) { throw "Need >= 50 data-testid in out/; got $testidHits
 Write-Host "== Phase 3: live :3389 responds ==" -ForegroundColor Cyan
 $live = curl.exe -s -o NUL -w "%{http_code}" "$Base/login/"
 if ($live -ne "200") { throw "GET $Base/login/ returned $live" }
+
+Write-Host "== Phase 3b: NEW UI design tokens live on :3389 ==" -ForegroundColor Cyan
+$loginHtml = (Invoke-WebRequest -Uri "$Base/login" -UseBasicParsing -TimeoutSec 15).Content
+$cssHref = [regex]::Match($loginHtml, 'href="(/_next/[^"]*\.css[^"]*)"').Groups[1].Value
+if (-not $cssHref) { throw "No /_next CSS link in /login - stale or legacy UI being served" }
+$cssLive = (Invoke-WebRequest -Uri "$Base$cssHref" -UseBasicParsing -TimeoutSec 15).Content
+$brand600 = ([regex]::Matches($cssLive, '--brand-600')).Count
+$shimmer = ([regex]::Matches($cssLive, 'skeleton-shimmer')).Count
+Write-Host "css=$cssHref brand-600=$brand600 skeleton-shimmer=$shimmer"
+if ($brand600 -lt 1 -or $shimmer -lt 1) { throw "New design tokens missing live (brand-600=$brand600, shimmer=$shimmer) - deploy is stale" }
 
 Write-Host "== Phase 4: Playwright spec discovery (>= 11) ==" -ForegroundColor Cyan
 Push-Location $Root
@@ -80,7 +114,8 @@ try {
   Write-Host "== Phase 5: smoke + year-end @critical ==" -ForegroundColor Cyan
   $env:ATLAS_E2E_BASE_URL = $Base
   $ErrorActionPreference = "Continue"
-  & npx playwright test tests/e2e/frontend-smoke.spec.ts tests/e2e/year-end-close.spec.ts --project=chromium
+  # year-end-close.spec.ts was merged into modern-entitlement.spec.ts (year-end flow coverage)
+  & npx playwright test tests/e2e/frontend-smoke.spec.ts tests/e2e/modern-entitlement.spec.ts --project=chromium
   $pwExit = $LASTEXITCODE
   $ErrorActionPreference = $prevEap
   if ($pwExit -ne 0) { throw "smoke + year-end failed (exit $pwExit)" }

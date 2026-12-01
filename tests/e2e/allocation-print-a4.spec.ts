@@ -14,8 +14,8 @@ test.describe("Allocation A4 print", () => {
     await expect(page.getByTestId("airfare-allocation-page")).toBeVisible({ timeout: 30_000 });
 
     const printBtn = page
-      .getByTestId("btn-print-ticket")
-      .or(page.getByRole("button", { name: /^Print$/i }))
+      .locator('[data-testid^="btn-print-ticket"]')
+      .or(page.getByRole("button", { name: /^Print/i }))
       .first();
     await expect(printBtn).toBeVisible({ timeout: 30_000 });
     await printBtn.click();

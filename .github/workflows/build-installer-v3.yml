@@ -1,0 +1,93 @@
+name: Build ATLAS HCM installer (v3, Inno Setup)
+
+on:
+  push:
+    tags:
+      - "v3.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Installer version, for example 3.0.1"
+        required: true
+        type: string
+      backend_ref:
+        description: "Branch or tag of the backend (FastAPI) tree"
+        required: false
+        default: "master"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout installer and web UI
+        uses: actions/checkout@v4
+
+      - name: Checkout backend
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.backend_ref || 'master' }}
+          path: backend
+
+      - name: Resolve version
+        id: version
+        shell: pwsh
+        run: |
+          $version = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.version }}" } else { "${{ github.ref_name }}".TrimStart("v") }
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid version '$version'" }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12.10"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: atlas-next/package-lock.json
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          winget install --id JRSoftware.InnoSetup -e --silent --accept-package-agreements --accept-source-agreements
+          $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe", "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) { throw "ISCC.exe not found after install" }
+          "ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Probe tests (Pester)
+        shell: powershell
+        run: |
+          Import-Module Pester
+          $r = Invoke-Pester .\installer\v3\tests\AtlasProbe.Tests.ps1 -PassThru
+          if ($r.FailedCount -gt 0) { throw "$($r.FailedCount) probe test(s) failed" }
+
+      - name: Setup module unit tests
+        shell: pwsh
+        working-directory: backend
+        env:
+          AIRFARE_ALLOW_SQLITE_MEMORY: "1"
+        run: |
+          python -m pip install --disable-pip-version-check -r requirements-runtime.lock --require-hashes
+          python -m pip install --disable-pip-version-check pytest
+          $env:PYTHONPATH = "src"
+          python -m pytest tests/unit/test_setup_installer.py tests/unit/test_wa_security_store.py -q
+
+      - name: Build installer
+        shell: powershell
+        run: |
+          # The WhatsApp gateway (node_modules) is not in git; CI builds the core + AI installer.
+          .\installer\v3\build.ps1 -Version "${{ steps.version.outputs.version }}" -BackendRoot "$PWD\backend" -HostPython (Get-Command python).Source -SkipWhatsApp
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: atlas-hcm-setup-${{ steps.version.outputs.version }}
+          path: |
+            installer/v3/build/output/ATLAS-HCM-Setup-${{ steps.version.outputs.version }}-x64.exe
+            installer/v3/build/output/SHA256SUMS.txt
+          if-no-files-found: error

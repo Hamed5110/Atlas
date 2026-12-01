@@ -73,7 +73,8 @@ import { TableSkeleton } from "@/components/ui/skeleton";
 import { Table, TableCaption, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
 import { api, download, errorMessage } from "@/lib/api";
-import { hasRole, useAuth } from "@/lib/auth";
+import { fetchEmployeesMaster } from "@/lib/employees-master";
+import { canReport, hasRole, useAuth } from "@/lib/auth";
 import { pickPrimaryCompanyId } from "@/lib/company";
 import {
   buildView,
@@ -723,7 +724,9 @@ function ReportsPage() {
   );
   const attDateFrom = appliedRange.from || appliedRange.to || todayIso;
   const attDateTo = appliedRange.to || attDateFrom;
-  const [attDepartment, setAttDepartment] = useState("");
+  const [attDepartment, setAttDepartment] = useState<string[]>([]);
+  const [attCompanyIds, setAttCompanyIds] = useState<string[]>([]);
+  const [payableCompanyIds, setPayableCompanyIds] = useState<string[]>([]);
   const [attEmpDepartment, setAttEmpDepartment] = useState<string[]>([]);
   // Commission vouchers are keyed by month, so their reports read the period as whole months.
   const commMonthFrom = appliedRange.from.slice(0, 7);
@@ -814,6 +817,7 @@ function ReportsPage() {
     const params = new URLSearchParams();
     params.set("date_from", allocationPeriodFrom);
     params.set("date_to", allocationAsOf);
+    if (payableCompanyIds.length) params.set("company_ids", payableCompanyIds.join(","));
     if (payableDepartments.length) params.set("departments", payableDepartments.join(","));
     if (payableEmpDepartments.length) params.set("emp_departments", payableEmpDepartments.join(","));
     if (payableSubSections.length) params.set("sub_sections", payableSubSections.join(","));
@@ -824,6 +828,7 @@ function ReportsPage() {
   }, [
     allocationPeriodFrom,
     allocationAsOf,
+    payableCompanyIds,
     payableDepartments,
     payableEmpDepartments,
     payableSubSections,
@@ -838,11 +843,12 @@ function ReportsPage() {
     if (ATTENDANCE_API_PERIODS.has(range.preset)) params.set("period", range.preset);
     params.set("date_from", attDateFrom);
     params.set("date_to", attDateTo);
-    if (attDepartment.trim()) params.set("department", attDepartment.trim());
+    if (attCompanyIds.length) params.set("company_ids", attCompanyIds.join(","));
+    if (attDepartment.length) params.set("departments", attDepartment.join(","));
     if (attEmpDepartment.length) params.set("emp_departments", attEmpDepartment.join(","));
     const q = params.toString();
     return q ? `?${q}` : "";
-  }, [range.preset, attDateFrom, attDateTo, attDepartment, attEmpDepartment]);
+  }, [range.preset, attDateFrom, attDateTo, attCompanyIds, attDepartment, attEmpDepartment]);
 
   const draftCommissionFilters = useMemo(() => {
     const params = new URLSearchParams();
@@ -974,8 +980,8 @@ function ReportsPage() {
   const activeCompanyId = pickPrimaryCompanyId(companies.data);
 
   const biEmployees = useQuery({
-    queryKey: ["employees", "all"],
-    queryFn: () => api<Employee[]>("/employees?limit=500"),
+    queryKey: ["employees-master", "all-companies", "full_name", ""],
+    queryFn: () => fetchEmployeesMaster(),
     enabled:
       needsCommissionBiFilters ||
       needsCommissionFilters ||
@@ -1058,7 +1064,6 @@ function ReportsPage() {
       (companies.data ?? []).map((c) => ({
         value: c.id,
         label: c.name || c.code || c.id,
-        hint: c.code,
       })),
     [companies.data]
   );
@@ -1105,6 +1110,7 @@ function ReportsPage() {
   );
 
   const clearPayableFilters = useCallback(() => {
+    setPayableCompanyIds([]);
     setPayableDepartments([]);
     setPayableEmpDepartments([]);
     setPayableSubSections([]);
@@ -1262,10 +1268,11 @@ function ReportsPage() {
       items: REPORTS.filter(
         (r) =>
           (category.reports as readonly string[]).includes(r.name) &&
+          canReport(me, r.name, "read") &&
           (!needle || `${r.label} ${r.blurb}`.toLowerCase().includes(needle))
       ),
     })).filter((category) => category.items.length > 0);
-  }, [catalogQuery]);
+  }, [catalogQuery, me]);
 
   // KPI header band (SAP ALP / Power BI): served by the API for commission reports.
   const commissionKpi =
@@ -1679,7 +1686,7 @@ function ReportsPage() {
     }
     if (TT_REPORTS.has(selected)) {
       periodChip();
-      if (attDepartment.trim()) chips.push({ key: "adep", label: `Dept ${attDepartment.trim()}` });
+      if (attDepartment.length) chips.push({ key: "adep", label: `Dept: ${attDepartment.join(", ")}` });
       if (attEmpDepartment.length)
         chips.push({ key: "aedept", label: `Emp. dept ${attEmpDepartment.join(", ")}` });
     }
@@ -2057,6 +2064,15 @@ function ReportsPage() {
               ))}
             </div>
             <div className="basis-full h-px bg-[var(--color-border)]" aria-hidden="true" />
+            <Field label="Company" className="min-w-[12rem]">
+              <MultiSelect
+                options={companyOptions}
+                values={payableCompanyIds}
+                data-testid="payable-companies"
+                placeholder="All companies"
+                onChange={setPayableCompanyIds}
+              />
+            </Field>
             <Field label="Department" className="min-w-[12rem]">
               <MultiSelect
                 options={departmentOptions}
@@ -2118,13 +2134,22 @@ function ReportsPage() {
         <Card className="mt-4" data-testid="attendance-filters">
           <CardContent className="flex flex-wrap items-start gap-4 py-4">
             <DateRangeFilter idPrefix="att" value={range} onChange={setRange} presets={ATTENDANCE_PRESETS} fmt={fmtDate} />
-            <Field label="Department" htmlFor="att-dept">
-              <Input
-                id="att-dept"
+            <Field label="Company" className="min-w-[12rem]">
+              <MultiSelect
+                options={companyOptions}
+                values={attCompanyIds}
+                data-testid="att-companies"
+                placeholder="All companies"
+                onChange={setAttCompanyIds}
+              />
+            </Field>
+            <Field label="Department" className="min-w-[12rem]">
+              <MultiSelect
+                options={departmentOptions}
+                values={attDepartment}
                 data-testid="att-department"
-                value={attDepartment}
-                placeholder="All"
-                onChange={(e) => setAttDepartment(e.target.value)}
+                placeholder="All departments"
+                onChange={setAttDepartment}
               />
             </Field>
             <Field label="Emp. Department" className="min-w-[12rem]">
@@ -2144,7 +2169,8 @@ function ReportsPage() {
               dirty={filtersDirty}
               onApply={() => applyFilters()}
               onClear={() => {
-                setAttDepartment("");
+                setAttCompanyIds([]);
+                setAttDepartment([]);
                 setAttEmpDepartment([]);
                 const preset = rangeFromPreset("today");
                 setRange(preset);

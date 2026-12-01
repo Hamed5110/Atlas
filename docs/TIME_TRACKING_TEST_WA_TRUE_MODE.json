@@ -1,0 +1,36 @@
+{
+  "mode": "true-live-test-wa",
+  "checks": [
+    {
+      "name": "D01_matter",
+      "ok": true,
+      "detail": "ATLAS Attendance \u2014 Late / Not punched | Employee: 0001 \u2014 Sample | Date: 14/09/2026 | Shift: 001 Labour (07:00\u201316:00) | Policy: grace 10 min + WA buffer 15 min | Status: Late | Late by: 32 min (after g"
+    },
+    {
+      "name": "L01_login",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "L02_hr_configured",
+      "ok": true,
+      "detail": "hr=973341\u2026"
+    },
+    {
+      "name": "L03_test_send",
+      "ok": true,
+      "detail": "HTTP 200 results=[{'to': '97334130996', 'role': 'hr', 'ok': True, 'fallback_used': False}] preview=ATLAS TEST WhatsApp \u2014 attendance sample (not a real late)\nATLAS Attendance \u2014 Lat"
+    },
+    {
+      "name": "L04_test_in_log",
+      "ok": true,
+      "detail": "types_sample=['test_112244_hr']"
+    },
+    {
+      "name": "L05_ui",
+      "ok": true,
+      "detail": "HTTP 200"
+    }
+  ],
+  "verdict": "GREEN"
+}

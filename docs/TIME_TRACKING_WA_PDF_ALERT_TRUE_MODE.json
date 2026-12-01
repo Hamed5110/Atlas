@@ -1,0 +1,56 @@
+{
+  "mode": "true-live-wa-pdf",
+  "checks": [
+    {
+      "name": "R01_unit_pdf_gates",
+      "ok": true,
+      "detail": "Permission denied: 'C:\\\\HCM Airfare\\\\.pytest_cache\\\\v\\\\cache\\\\nodeids'     config.cache.set(\"cache/nodeids\", sorted(self.cached_nodeids))  -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html 7 passed, 1 warning in 0.75s "
+    },
+    {
+      "name": "R02_late_xlsx_columns",
+      "ok": true,
+      "detail": "Name,Code,Date,Day,TimeIn,Late,Status,Reporting To,Department,Nationality"
+    },
+    {
+      "name": "R03_evaluate_delegates",
+      "ok": true,
+      "detail": "evaluate -> pdf digests"
+    },
+    {
+      "name": "R04_queue_media",
+      "ok": true,
+      "detail": "queue uses media helper"
+    },
+    {
+      "name": "R05_test_pdf",
+      "ok": true,
+      "detail": "test-send PDF"
+    },
+    {
+      "name": "R06_rm_group",
+      "ok": true,
+      "detail": "RM grouping present"
+    },
+    {
+      "name": "R07_hr_all",
+      "ok": true,
+      "detail": "HR all path present"
+    },
+    {
+      "name": "R08_resolved_pdf_not_text",
+      "ok": true,
+      "detail": "resolved = PDF digests; no per-employee tt_resolved text"
+    },
+    {
+      "name": "R09_suppress_legacy_resolved_queue",
+      "ok": true,
+      "detail": "queue skips legacy resolved text"
+    },
+    {
+      "name": "L01_login",
+      "ok": false,
+      "detail": "HTTP 401"
+    }
+  ],
+  "verdict": "RED"
+}

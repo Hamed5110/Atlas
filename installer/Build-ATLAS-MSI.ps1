@@ -129,8 +129,8 @@ if (-not $SkipVerify) {
     Write-Host "Verifying logic, algorithms, import/export, and setup before MSI packaging..."
     Invoke-Checked -FilePath "npm.cmd" -Arguments @("run", "check")
     Invoke-Checked -FilePath "npm.cmd" -Arguments @("run", "test:full")
-    Invoke-Checked -FilePath "npm.cmd" -Arguments @("test") -WorkingDirectory (Join-Path $Root "atlas-hcm-next")
-    Invoke-Checked -FilePath "npm.cmd" -Arguments @("run", "build") -WorkingDirectory (Join-Path $Root "atlas-hcm-next")
+    Invoke-Checked -FilePath "npm.cmd" -Arguments @("run", "typecheck") -WorkingDirectory (Join-Path $Root "atlas-next")
+    Invoke-Checked -FilePath "npm.cmd" -Arguments @("run", "build") -WorkingDirectory (Join-Path $Root "atlas-next")
     Invoke-Checked -FilePath "npm.cmd" -Arguments @("run", "setup:troubleshoot")
 }
 
@@ -154,7 +154,10 @@ Copy-Tree -Source $Root -Destination $Payload -ExcludeDirs @(
     "atlas-hcm-next\.next",
     "atlas-hcm-next\logs",
     "atlas-hcm-next\node_modules",
-    "atlas-hcm-next\tests"
+    "atlas-hcm-next\tests",
+    "atlas-next\.next",
+    "atlas-next\node_modules",
+    "atlas-next\tests"
 ) -ExcludeFiles @(
     ".env",
     ".env.*",

@@ -1,0 +1,22 @@
+﻿CRM_API — paste into Centrahub WhatsApp / Integration settings
+==============================================================
+WARNING: Prefer HTTPS/TLS for production. Restrict FortiGate srcaddr (IP allowlist).
+Do not expose 0.0.0.0:3300 to the public internet without allowlisting Centrahub/ops.
+Do not rotate/regenerate live instance keys unless explicitly requested.
+
+Base URL / API URL / Server URL : http://95.84.65.62:3300
+Client ID / Instance name       : CENTRAHUB
+Client Secret / API Key / Token : (open %TEMP%\centrahub_instance_apikey.txt
+                                   OR Evolution Manager → Instances → CENTRAHUB → API Key)
+
+Rules:
+- Do NOT use the Evolution Manager global key
+- Do NOT use Airfare (atlas-smoke-test) credentials
+- Do NOT press Regenerate on the instance key
+- Keep ATLAS Airfare on http://127.0.0.1:8080
+
+After Save: run Centrahub Send test → reply in chat CRM_API whether it arrived.
+
+Webhook (later, CENTRAHUB only):
+- Paste Centrahub inbound webhook URL into Manager → CENTRAHUB → Webhook
+- Enable ONLY: incoming message received + message status update

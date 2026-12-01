@@ -18,14 +18,18 @@ test("reports leave-end purpose regex includes Return back ticket", () => {
   );
 });
 
-test("allocation issue WA notify uses hadTicketDoc/hadLeaveDoc snapshot", () => {
+test("allocation issue WA notify snapshots selectable pack flags before upload", () => {
   const src = readFileSync(join(root, "app/(app)/allocation/page.tsx"), "utf8");
   // Snapshot before upload clears File state; deferred /whatsapp-notify must use it.
-  assert.match(src, /const hadTicketDoc = Boolean\(pendingTicketDoc\)/);
-  assert.match(src, /const hadLeaveDoc = Boolean\(pendingLeaveDoc\)/);
-  assert.match(src, /wa_include_ticket_doc:\s*hadTicketDoc/);
-  assert.match(src, /wa_include_leave_doc:\s*hadLeaveDoc/);
-  assert.match(src, /\/tickets\/\$\{ticketId\}\/whatsapp-notify[\s\S]{0,800}wa_include_ticket_doc:\s*hadTicketDoc/);
+  assert.match(src, /const includeSlip = waIncludeSlip/);
+  assert.match(src, /const includeTicketDoc = Boolean\(waIncludeTicketDoc && pendingTicketDoc\)/);
+  assert.match(src, /const includeLeaveDoc = Boolean\(waIncludeLeaveDoc && pendingLeaveDoc\)/);
+  assert.match(src, /wa_include_ticket_doc:\s*includeTicketDoc/);
+  assert.match(src, /wa_include_leave_doc:\s*includeLeaveDoc/);
+  assert.match(
+    src,
+    /\/tickets\/\$\{ticketId\}\/whatsapp-notify[\s\S]{0,800}wa_include_ticket_doc:\s*includeTicketDoc/
+  );
 });
 
 test("employee company change clears reporting_officer_id", () => {

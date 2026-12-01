@@ -162,7 +162,7 @@ function Backup-InstalledState {
             Copy-Item -LiteralPath $source -Destination $dest -Force
         }
     }
-    foreach ($relative in @("atlas-hcm-next", "database", "extensions", "installer")) {
+    foreach ($relative in @("atlas-next", "atlas-hcm-next", "database", "extensions", "installer")) {
         $source = Join-Path $InstallRoot $relative
         if (Test-Path -LiteralPath $source) {
             Copy-Tree -Source $source -Destination (Join-Path $RollbackRoot $relative)
@@ -183,7 +183,7 @@ function Apply-PayloadAtomically {
     if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
     Copy-Tree -Source $sourcePayload -Destination $staging
     if (Test-Path -LiteralPath $previous) { Remove-Item -LiteralPath $previous -Recurse -Force }
-    foreach ($name in @("server.js", "package.json", "package-lock.json", "atlas-hcm-next", "database", "extensions", "release", "installer")) {
+    foreach ($name in @("server.js", "package.json", "package-lock.json", "atlas-next", "atlas-hcm-next", "database", "extensions", "release", "installer")) {
         $target = Join-Path $InstallRoot $name
         if (Test-Path -LiteralPath $target) {
             New-Item -ItemType Directory -Path $previous -Force | Out-Null
@@ -331,7 +331,7 @@ function Assert-RuntimeMatchesManifest {
 
 function Restore-RollbackFiles {
     Write-Step "Restoring rollback files from $RollbackRoot"
-    foreach ($name in @("server.js", "package.json", "package-lock.json", "atlas-hcm-next", "database", "extensions", "release", "installer")) {
+    foreach ($name in @("server.js", "package.json", "package-lock.json", "atlas-next", "atlas-hcm-next", "database", "extensions", "release", "installer")) {
         $backup = Join-Path $RollbackRoot $name
         if (Test-Path -LiteralPath $backup) {
             $target = Join-Path $InstallRoot $name

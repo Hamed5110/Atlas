@@ -5,13 +5,20 @@ export interface Session {
   expires_in: number;
 }
 
+export interface MeAcl {
+  screens?: Record<string, string[]>;
+  reports?: Record<string, string[]>;
+}
+
 export interface Me {
   id: string;
   username: string;
   roles: string[];
   /** Modules removed by the user's custom roles (enforced by the API). */
   deny?: string[];
-  /** Screens of the denied modules; the sidebar hides them. */
+  /** SAP ACTVT-style screen/report activities when a custom role ACL is active. */
+  acl?: MeAcl | null;
+  /** Screens of the denied modules / no-read ACL; the sidebar hides them. */
   hidden_screens?: string[];
   display_name?: string;
   full_name?: string;
@@ -69,6 +76,9 @@ export interface Employee {
   contract_type?: string;
   origin_country?: string;
   employment_status?: string;
+  basic_salary?: string | null;
+  hra?: string | null;
+  special_duty_allowance?: string | null;
   monthly_salary?: string | null;
   probation_end_date?: string | null;
   active: boolean;
@@ -338,6 +348,7 @@ export interface UserRow {
   email?: string | null;
   roles: string[];
   employee_id?: string | null;
+  company_id?: string | null;
   active: boolean;
   /** @deprecated API returns active */
   is_active?: boolean;

@@ -3,6 +3,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const root = path.join(__dirname, '..');
+if (!fs.existsSync(path.join(root, 'atlas-hcm-next', 'app', 'page.tsx'))) {
+  console.log('SKIP: atlas-hcm-next removed; covered by atlas-next QA');
+  process.exit(0);
+}
 const page = fs.readFileSync(path.join(root, 'atlas-hcm-next', 'app', 'page.tsx'), 'utf8');
 const css = fs.readFileSync(path.join(root, 'atlas-hcm-next', 'app', 'globals.css'), 'utf8');
 

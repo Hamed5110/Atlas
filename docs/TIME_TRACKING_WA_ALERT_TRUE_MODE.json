@@ -1,0 +1,81 @@
+{
+  "mode": "true-live-wa-alerts",
+  "checks": [
+    {
+      "name": "RT-D01_fire_at",
+      "ok": true,
+      "detail": "fire_at=2026-09-14T07:25:00"
+    },
+    {
+      "name": "RT-D02_before_buffer_no_wa",
+      "ok": true,
+      "detail": "07:20 < 07:25"
+    },
+    {
+      "name": "RT-D03_after_buffer_late",
+      "ok": true,
+      "detail": "Late after fire_at"
+    },
+    {
+      "name": "RT-D04_absent_after_fire",
+      "ok": true,
+      "detail": "no punch after fire_at"
+    },
+    {
+      "name": "RT-D05_escalation_from_fire",
+      "ok": true,
+      "detail": "1h after fire_at"
+    },
+    {
+      "name": "RT-D06_matter_fields",
+      "ok": true,
+      "detail": "ATLAS Attendance \u2014 Late / Not punched | Employee: 0001 \u2014 Test Employee | Date: 14/09/2026 | Shift: 001 Labour (07:00\u201316:00) | Policy: grace 10 min + WA buffer 15 min | Status: Late | Late by: 32 min (after grace) | First"
+    },
+    {
+      "name": "RT-L00_api",
+      "ok": true,
+      "detail": "{\"status\":\"ok\",\"version\":\"1.0.0\",\"port\":\"3389\"}"
+    },
+    {
+      "name": "RT-L01_login",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "RT-L02_get_settings",
+      "ok": true,
+      "detail": "buffer=15 tz=Asia/Bahrain"
+    },
+    {
+      "name": "RT-L03_put_buffer",
+      "ok": true,
+      "detail": "HTTP 200 {'ok': True, 'alert_buffer_minutes': 15}"
+    },
+    {
+      "name": "RT-L04_persist_buffer",
+      "ok": true,
+      "detail": "buffer=15"
+    },
+    {
+      "name": "RT-L05_reject_buffer_gt_240",
+      "ok": true,
+      "detail": "HTTP 422"
+    },
+    {
+      "name": "RT-L06_rules_seeded",
+      "ok": true,
+      "detail": "types=['escalation_2h', 'late', 'missing_out', 'not_reported_1h']"
+    },
+    {
+      "name": "RT-L07_recompute",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "RT-L08_ui",
+      "ok": true,
+      "detail": "HTTP 200"
+    }
+  ],
+  "verdict": "GREEN"
+}

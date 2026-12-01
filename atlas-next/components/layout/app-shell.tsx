@@ -16,7 +16,6 @@ import {
   ListTree,
   LogOut,
   Menu,
-  MessageCircle,
   PanelLeftClose,
   PanelLeftOpen,
   Plane,
@@ -36,8 +35,14 @@ import {
   FileWarning,
   History,
   LayoutGrid,
+  Network,
   PlaneTakeoff,
   Star,
+  CalendarOff,
+  Briefcase,
+  UserMinus,
+  CircleUserRound,
+  ClipboardList,
 } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
@@ -77,28 +82,47 @@ const FULL_WIDTH_PATHS = ["/commissions", "/ess"];
 
 // tone = meaning-coded icon color: money mint, people violet, time/caution amber,
 // alerts rose, travel teal, general sky, system slate. keywords = English synonyms for menu search.
-const NAV = [
+/** Top of left nav — fixed order requested for daily work. */
+const MAIN_NAV = [
   { href: "/dashboard", labelKey: "nav.dashboard", icon: LayoutDashboard, testId: "nav-dashboard", tone: "sky", keywords: "home overview kpi summary" },
-  { href: "/allocation", labelKey: "nav.allocation", icon: Plane, testId: "nav-airfare-allocation", tone: "teal", keywords: "tickets flights travel booking issue airfare" },
-  { href: "/allocation/whatsapp", labelKey: "nav.allocationWhatsapp", icon: MessageCircle, testId: "nav-allocation-whatsapp", tone: "teal", keywords: "whatsapp allocation message pdf pack approval send" },
   { href: "/employees", labelKey: "nav.employees", icon: Users, testId: "nav-employee-master", tone: "violet", keywords: "staff people master profile workers" },
-  { href: "/time-tracking", labelKey: "nav.timeTracking", icon: Clock, testId: "nav-time-tracking", tone: "amber", keywords: "attendance punches late absence shifts timesheet" },
-  { href: "/opening-balances", labelKey: "nav.openingBalances", icon: Wallet, testId: "nav-opening-balances", tone: "mint", keywords: "carry forward balance" },
+  { href: "/allocation", labelKey: "nav.allocation", icon: Plane, testId: "nav-airfare-allocation", tone: "teal", keywords: "tickets flights travel booking issue airfare" },
   { href: "/loans", labelKey: "nav.loans", icon: HandCoins, testId: "nav-loans", tone: "mint", keywords: "recovery advance deduction excess installment" },
-  { href: "/commissions", labelKey: "nav.commissions", icon: BadgeDollarSign, testId: "nav-commissions", tone: "mint", keywords: "incentive sales bonus" },
-  { href: "/finance", labelKey: "nav.finance", icon: Landmark, testId: "nav-finance-ledger", tone: "mint", keywords: "ledger accounting vouchers journal gl payable" },
-  { href: "/ess", labelKey: "nav.ess", icon: Inbox, testId: "nav-ess", tone: "sky", keywords: "self service requests approvals leave" },
-  { href: "/rates", labelKey: "nav.rates", icon: SlidersHorizontal, testId: "nav-rates", tone: "teal", keywords: "fares routes prices entitlement" },
+  { href: "/time-tracking", labelKey: "nav.timeTracking", icon: Clock, testId: "nav-time-tracking", tone: "amber", keywords: "attendance punches late absence shifts timesheet" },
   { href: "/reports", labelKey: "nav.reports", icon: BarChart3, testId: "nav-reports", tone: "sky", keywords: "analytics export excel pdf register" },
+] as const;
+
+const OPS_NAV = [
+  { href: "/rates", labelKey: "nav.rates", icon: SlidersHorizontal, testId: "nav-rates", tone: "teal", keywords: "fares routes prices entitlement" },
   { href: "/ai-insights", labelKey: "nav.aiInsights", icon: Sparkles, testId: "nav-ai-insights", tone: "sky", keywords: "assistant forecast chat" },
   { href: "/help", labelKey: "nav.help", icon: LifeBuoy, testId: "nav-help", tone: "sky", keywords: "guide support documentation faq" },
 ] as const;
 
-const HR_NAV = [
+const PEOPLE_NAV = [
+  { href: "/people", labelKey: "nav.peopleHome", icon: CircleUserRound, testId: "nav-people-home", tone: "violet", keywords: "people home whos out headcount hrms" },
+  { href: "/org", labelKey: "nav.org", icon: Network, testId: "nav-org", tone: "violet", keywords: "organization chart positions units om" },
+  { href: "/exit", labelKey: "nav.exit", icon: UserMinus, testId: "nav-exit", tone: "rose", keywords: "resignation terminate exit deactivate" },
+] as const;
+
+const LEAVE_NAV = [
+  { href: "/leave", labelKey: "nav.leave", icon: CalendarOff, testId: "nav-leave", tone: "sky", keywords: "leave balance whos out time off annual" },
+  { href: "/ess", labelKey: "nav.ess", icon: Inbox, testId: "nav-ess", tone: "sky", keywords: "self service requests approvals leave airfare" },
+  { href: "/mss", labelKey: "nav.mss", icon: ClipboardList, testId: "nav-mss", tone: "amber", keywords: "manager inbox approvals resignation leave mss" },
+] as const;
+
+const PAY_NAV = [
+  { href: "/payroll", labelKey: "nav.payroll", icon: BadgeDollarSign, testId: "nav-payroll", tone: "mint", keywords: "payroll salary slip export bank sio basic hra" },
+  { href: "/opening-balances", labelKey: "nav.openingBalances", icon: Wallet, testId: "nav-opening-balances", tone: "mint", keywords: "carry forward balance" },
+  { href: "/commissions", labelKey: "nav.commissions", icon: BadgeDollarSign, testId: "nav-commissions", tone: "mint", keywords: "incentive sales bonus" },
+  { href: "/finance", labelKey: "nav.finance", icon: Landmark, testId: "nav-finance-ledger", tone: "mint", keywords: "ledger accounting vouchers journal gl payable" },
+  { href: "/salary-revisions", labelKey: "nav.salaryRevisions", icon: BadgeDollarSign, testId: "nav-salary-revisions", tone: "mint", keywords: "increment raise pay" },
+] as const;
+
+const TALENT_NAV = [
+  { href: "/talent", labelKey: "nav.talent", icon: Briefcase, testId: "nav-talent", tone: "teal", keywords: "recruitment hiring onboarding appraisal performance jobs candidates" },
   { href: "/offer-letters", labelKey: "nav.offerLetters", icon: FileText, testId: "nav-offer-letters", tone: "mint", keywords: "hiring recruitment job offer" },
   { href: "/contracts", labelKey: "nav.contracts", icon: FileSignature, testId: "nav-contracts", tone: "sky", keywords: "employment agreement" },
   { href: "/warning-letters", labelKey: "nav.warningLetters", icon: ScrollText, testId: "nav-warning-letters", tone: "rose", keywords: "discipline caution" },
-  { href: "/salary-revisions", labelKey: "nav.salaryRevisions", icon: BadgeDollarSign, testId: "nav-salary-revisions", tone: "mint", keywords: "increment raise pay" },
   { href: "/experience-certificates", labelKey: "nav.experienceCerts", icon: BookOpen, testId: "nav-experience-certs", tone: "teal", keywords: "service certificate letter" },
   { href: "/relieving-certificates", labelKey: "nav.relievingCerts", icon: FileSignature, testId: "nav-relieving-certs", tone: "teal", keywords: "exit resignation clearance" },
   { href: "/disciplinary-notices", labelKey: "nav.disciplinaryNotices", icon: Scale, testId: "nav-disciplinary", tone: "rose", keywords: "discipline violation notice" },
@@ -107,8 +131,12 @@ const HR_NAV = [
   { href: "/hr-forms", labelKey: "nav.hrForms", icon: SlidersHorizontal, testId: "nav-hr-forms", tone: "violet", keywords: "templates form builder" },
 ] as const;
 
+/** @deprecated alias — tests / palette may still reference NAV */
+const NAV = [...MAIN_NAV, ...OPS_NAV, ...PEOPLE_NAV, ...LEAVE_NAV, ...PAY_NAV] as const;
+const HR_NAV = TALENT_NAV;
+
 const ADMIN_NAV = [
-  { href: "/settings", labelKey: "nav.settings", icon: Settings2, testId: "nav-settings", tone: "amber", keywords: "configuration preferences company" },
+  { href: "/settings", labelKey: "nav.settings", icon: Settings2, testId: "nav-settings", tone: "amber", keywords: "configuration preferences company whatsapp allocation message pdf pack managers evolution" },
   { href: "/lookups", labelKey: "nav.lookups", icon: ListTree, testId: "nav-companies", tone: "amber", keywords: "companies departments master data" },
   { href: "/users", labelKey: "nav.users", icon: UserCog, testId: "nav-users", tone: "amber", keywords: "accounts logins access" },
   { href: "/roles", labelKey: "nav.roles", icon: ShieldCheck, testId: "nav-roles", tone: "amber", keywords: "permissions security" },
@@ -142,7 +170,16 @@ const ADMIN_NAV = [
 
 const ADMIN_ONLY = ["/users", "/roles", "/backups", "/audit"];
 
-const SECTION_ICON = { operations: LayoutGrid, hr: FileText, admin: ShieldCheck } as const;
+const SECTION_ICON = {
+  main: LayoutDashboard,
+  people: Users,
+  time: Clock,
+  leave: CalendarOff,
+  pay: BadgeDollarSign,
+  talent: Briefcase,
+  operations: LayoutGrid,
+  admin: ShieldCheck,
+} as const;
 
 function glanceTiles(data: DashboardInsights | undefined, t: (key: string) => string): GlanceTile[] {
   if (!data) return [];
@@ -323,17 +360,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     items.filter((item) => !hidden.has(item.href));
 
   const sections: { id: string; label: string; testId?: string; items: readonly NavEntry[] }[] = [
-    { id: "operations", label: t("nav.section.operations"), testId: "nav-operations", items: visible(NAV) },
+    { id: "main", label: t("nav.section.main"), testId: "nav-main-section", items: visible(MAIN_NAV) },
+    { id: "people", label: t("nav.section.people"), testId: "nav-people", items: visible(PEOPLE_NAV) },
+    { id: "leave", label: t("nav.section.leave"), testId: "nav-leave-section", items: visible(LEAVE_NAV) },
+    { id: "pay", label: t("nav.section.pay"), testId: "nav-pay", items: visible(PAY_NAV) },
     ...(canManage(me)
       ? [
-          { id: "hr", label: t("nav.section.hr"), items: visible(HR_NAV) },
+          { id: "talent", label: t("nav.section.talent"), testId: "nav-talent-section", items: visible(TALENT_NAV) },
+          { id: "operations", label: t("nav.section.operations"), testId: "nav-operations", items: visible(OPS_NAV) },
           {
             id: "admin",
             label: t("nav.section.admin"),
             items: visible(ADMIN_NAV).filter((item) => !ADMIN_ONLY.includes(item.href) || isAdmin(me)),
           },
         ]
-      : []),
+      : [
+          { id: "operations", label: t("nav.section.operations"), testId: "nav-operations", items: visible(OPS_NAV) },
+        ]),
   ];
   const byHref = new Map(sections.flatMap((s) => s.items).map((e) => [e.href, e] as const));
   const pick = (hrefs: string[] | undefined) =>

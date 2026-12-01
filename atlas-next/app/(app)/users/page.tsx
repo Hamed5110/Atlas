@@ -1,22 +1,24 @@
-"use client";
+﻿"use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Pencil, Plus, ShieldCheck, Trash2, UserCog } from "lucide-react";
+import { Check, KeyRound, LockOpen, Pencil, Plus, ShieldCheck, Trash2, UserCog } from "lucide-react";
 import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ConfirmDialog, Dialog } from "@/components/ui/dialog";
+import { EmployeeCombobox } from "@/components/employee-combobox";
 import { Field, Input } from "@/components/ui/input";
 import { EmptyState, ErrorState, PageHeader } from "@/components/ui/primitives";
 import { TableSkeleton } from "@/components/ui/skeleton";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
 import { api, errorMessage } from "@/lib/api";
+import { useEmployeesMaster } from "@/lib/employees-master";
 import { fmtDateTime, initials, titleCase } from "@/lib/format";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import type { Employee, UserRow } from "@/lib/types";
+import type { Company, UserRow } from "@/lib/types";
 import { ExcelToolbar } from "@/components/excel-toolbar";
 
 const ROLES = [
@@ -42,22 +44,47 @@ const ROLES = [
   },
 ] as const;
 
+type UserForm = {
+  username: string;
+  display_name: string;
+  password: string;
+  roles: Set<string>;
+  employee_id: string;
+  company_id: string;
+  active: boolean;
+  must_change_password: boolean;
+};
+
+const EMPTY_FORM: UserForm = {
+  username: "",
+  display_name: "",
+  password: "",
+  roles: new Set(["EMPLOYEE"]),
+  employee_id: "",
+  company_id: "",
+  active: true,
+  must_change_password: true,
+};
+
+function isLocked(u: UserRow): boolean {
+  if (!u.locked_until) return false;
+  const until = Date.parse(u.locked_until);
+  return Number.isFinite(until) && until > Date.now();
+}
+
 function UsersPage() {
   const t = useT();
   const queryClient = useQueryClient();
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<UserRow | null>(null);
   const [deleting, setDeleting] = useState<UserRow | null>(null);
-  const [form, setForm] = useState({
-    username: "",
-    display_name: "",
-    password: "",
-    roles: new Set<string>(["EMPLOYEE"]),
-    employee_id: "",
-    active: true,
-  });
+  const [form, setForm] = useState<UserForm>(EMPTY_FORM);
 
   const users = useQuery({ queryKey: ["users"], queryFn: () => api<UserRow[]>("/users") });
+  const companies = useQuery({
+    queryKey: ["companies"],
+    queryFn: () => api<Company[]>("/companies"),
+  });
   const customRoles = useQuery({
     queryKey: ["roles"],
     queryFn: () =>
@@ -70,21 +97,16 @@ function UsersPage() {
       .map((r) => ({ id: r.code, label: r.name, description: r.description || "Custom role" })),
   ];
   const roleLabel = (code: string) => roleOptions.find((r) => r.id === code)?.label ?? titleCase(code);
-  const employees = useQuery({
-    queryKey: ["employees", "all"],
-    queryFn: () => api<Employee[]>("/employees?limit=500"),
-  });
+  const companyLabel = (id: string | null | undefined) => {
+    if (!id) return "—";
+    const c = (companies.data ?? []).find((x) => x.id === id);
+    return c ? `${c.name || c.code}` : id;
+  };
+  const employees = useEmployeesMaster({ activeOnly: false });
 
   const openCreate = () => {
     setEditing(null);
-    setForm({
-      username: "",
-      display_name: "",
-      password: "",
-      roles: new Set(["EMPLOYEE"]),
-      employee_id: "",
-      active: true,
-    });
+    setForm({ ...EMPTY_FORM, roles: new Set(["EMPLOYEE"]) });
     setShowForm(true);
   };
 
@@ -96,7 +118,9 @@ function UsersPage() {
       password: "",
       roles: new Set(u.roles),
       employee_id: u.employee_id || "",
+      company_id: u.company_id || "",
       active: u.active ?? u.is_active ?? true,
+      must_change_password: Boolean(u.must_change_password),
     });
     setShowForm(true);
   };
@@ -108,7 +132,9 @@ function UsersPage() {
           display_name: form.display_name.trim(),
           roles: [...form.roles],
           employee_id: form.employee_id || null,
+          company_id: form.company_id || null,
           active: form.active,
+          must_change_password: form.must_change_password,
         };
         if (form.password.trim()) body.password = form.password;
         return api(`/users/${editing.id}`, { method: "PUT", body });
@@ -121,6 +147,8 @@ function UsersPage() {
           display_name: form.display_name.trim(),
           roles: [...form.roles],
           employee_id: form.employee_id || null,
+          company_id: form.company_id || null,
+          must_change_password: form.must_change_password,
         },
       });
     },
@@ -141,6 +169,25 @@ function UsersPage() {
       queryClient.invalidateQueries({ queryKey: ["users"] });
     },
     onError: (err) => toast.error("Delete failed", errorMessage(err)),
+  });
+
+  const unlockMutation = useMutation({
+    mutationFn: (u: UserRow) => api(`/users/${u.id}/unlock`, { method: "POST" }),
+    onSuccess: () => {
+      toast.success("Account unlocked");
+      queryClient.invalidateQueries({ queryKey: ["users"] });
+    },
+    onError: (err) => toast.error("Unlock failed", errorMessage(err)),
+  });
+
+  const revokeMutation = useMutation({
+    mutationFn: (u: UserRow) =>
+      api<{ sessions_revoked: number }>(`/users/${u.id}/revoke-sessions`, { method: "POST" }),
+    onSuccess: (body) => {
+      toast.success("Sessions revoked", `${body.sessions_revoked} active session(s) ended`);
+      queryClient.invalidateQueries({ queryKey: ["users"] });
+    },
+    onError: (err) => toast.error("Revoke failed", errorMessage(err)),
   });
 
   const toggleRole = (role: string) =>
@@ -188,10 +235,11 @@ function UsersPage() {
           ) : (users.data ?? []).length === 0 ? (
             <EmptyState icon={<UserCog size={22} />} title="No users" />
           ) : (
-            <Table stickyFirst cards className="min-w-[44rem]">
+            <Table stickyFirst cards className="min-w-[52rem]">
               <THead>
                 <TR>
                   <TH>User</TH>
+                  <TH>Company</TH>
                   <TH>Roles</TH>
                   <TH>Status</TH>
                   <TH>Last sign-in</TH>
@@ -203,6 +251,7 @@ function UsersPage() {
                 {(users.data ?? []).map((u) => {
                   const name = u.display_name || u.full_name || u.username;
                   const active = u.active ?? u.is_active ?? false;
+                  const locked = isLocked(u);
                   return (
                     <TR key={u.id}>
                       <TD>
@@ -215,6 +264,9 @@ function UsersPage() {
                             <p className="text-xs font-mono text-[var(--color-muted-foreground)]">@{u.username}</p>
                           </div>
                         </div>
+                      </TD>
+                      <TD className="text-xs text-[var(--color-muted-foreground)]">
+                        {companyLabel(u.company_id)}
                       </TD>
                       <TD>
                         <div className="flex flex-wrap gap-1">
@@ -234,18 +286,44 @@ function UsersPage() {
                         {u.last_login_at ? fmtDateTime(u.last_login_at) : "Never"}
                       </TD>
                       <TD>
-                        {u.locked_until ? (
-                          <Badge variant="destructive">Locked</Badge>
-                        ) : (u.failed_login_count ?? 0) > 0 ? (
-                          <Badge variant="warning">{u.failed_login_count} failed</Badge>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--color-success)]">
-                            <ShieldCheck size={13} aria-hidden /> Clear
-                          </span>
-                        )}
+                        <div className="flex flex-wrap gap-1">
+                          {locked ? <Badge variant="destructive">Locked</Badge> : null}
+                          {!u.last_login_at ? <Badge variant="secondary">Never logged in</Badge> : null}
+                          {u.must_change_password ? <Badge variant="warning">Must change password</Badge> : null}
+                          {(u.failed_login_count ?? 0) > 0 && !locked ? (
+                            <Badge variant="warning">{u.failed_login_count} failed</Badge>
+                          ) : null}
+                          {!locked && !u.must_change_password && (u.failed_login_count ?? 0) === 0 && u.last_login_at ? (
+                            <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--color-success)]">
+                              <ShieldCheck size={13} aria-hidden /> Clear
+                            </span>
+                          ) : null}
+                        </div>
                       </TD>
                       <TD className="text-end">
                         <div className="inline-flex flex-nowrap justify-end gap-1.5" role="group" aria-label={`Actions for ${u.username}`}>
+                          {locked ? (
+                            <Button
+                              variant="ghost"
+                              size="icon-sm"
+                              onClick={() => unlockMutation.mutate(u)}
+                              title="Unlock"
+                              aria-label={`Unlock ${u.username}`}
+                              disabled={unlockMutation.isPending}
+                            >
+                              <LockOpen size={15} aria-hidden="true" />
+                            </Button>
+                          ) : null}
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            onClick={() => revokeMutation.mutate(u)}
+                            title="Revoke sessions"
+                            aria-label={`Revoke sessions for ${u.username}`}
+                            disabled={revokeMutation.isPending}
+                          >
+                            <KeyRound size={15} aria-hidden="true" />
+                          </Button>
                           <Button variant="ghost" size="icon-sm" onClick={() => openEdit(u)} title="Edit" aria-label={`Edit ${u.username}`}>
                             <Pencil size={15} aria-hidden="true" />
                           </Button>
@@ -317,20 +395,40 @@ function UsersPage() {
                 onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))}
               />
             </Field>
-            <Field label="Link employee (optional)" className="col-span-2">
+            <Field label="Company (optional)" className="col-span-2">
               <select
-                value={form.employee_id}
-                onChange={(e) => setForm((f) => ({ ...f, employee_id: e.target.value }))}
+                value={form.company_id}
+                onChange={(e) => setForm((f) => ({ ...f, company_id: e.target.value }))}
                 className="h-10 w-full rounded-[var(--radius-sm)] border border-[var(--color-input)] bg-white px-3 text-sm"
               >
-                <option value="">Not linked</option>
-                {(employees.data ?? []).map((e) => (
-                  <option key={e.id} value={e.id}>
-                    {e.code} — {e.full_name}
+                <option value="">All companies (admin-style)</option>
+                {(companies.data ?? []).filter((c) => c.active).map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name || c.code}
                   </option>
                 ))}
               </select>
             </Field>
+            <Field label="Link employee (optional)" className="col-span-2" hint="People master — search name or code">
+              <EmployeeCombobox
+                employees={employees.data ?? []}
+                value={form.employee_id}
+                onChange={(id) => setForm((f) => ({ ...f, employee_id: id }))}
+                allowEmpty
+                emptyLabel="Not linked"
+                placeholder="Search name or code…"
+                activeOnly={false}
+                data-testid="users-link-employee"
+              />
+            </Field>
+            <label className="col-span-2 flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={form.must_change_password}
+                onChange={(e) => setForm((f) => ({ ...f, must_change_password: e.target.checked }))}
+              />
+              Must change password on next login
+            </label>
             {editing ? (
               <Field label="Status" className="col-span-2">
                 <select

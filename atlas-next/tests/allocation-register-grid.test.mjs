@@ -61,15 +61,30 @@ test("page uses classic register table only (no Soft UI cards toggle)", () => {
   assert.doesNotMatch(src, /registerView/);
 });
 
-test("WhatsApp attach is simple: A4 always on, optional ticket/leave files only", () => {
+test("WhatsApp attach pack is operator-selectable (slip + optional docs)", () => {
   const src = page();
-  assert.match(src, /wa_include_slip:\s*true/);
-  assert.match(src, /wa_include_ticket_doc:\s*Boolean\(pendingTicketDoc\)/);
-  assert.match(src, /wa_include_leave_doc:\s*Boolean\(pendingLeaveDoc\)/);
-  assert.doesNotMatch(src, /setWaPackSlip/);
-  assert.doesNotMatch(src, /wa-pack-slip/);
+  assert.match(src, /data-testid="panel-issue-wa-pack"/);
+  assert.match(src, /data-testid="chk-wa-include-slip"/);
+  assert.match(src, /wa_include_slip:\s*waIncludeSlip/);
+  assert.match(src, /wa_include_ticket_doc:\s*Boolean\(waIncludeTicketDoc && pendingTicketDoc\)/);
+  assert.match(src, /wa_include_leave_doc:\s*Boolean\(waIncludeLeaveDoc && pendingLeaveDoc\)/);
   assert.match(src, /data-testid="panel-issue-attachments"/);
   assert.match(src, /Attach documents \(optional\)/);
+  // Edit Save & WhatsApp must gate on edit fan-out (not issue-only canNotify).
+  assert.match(src, /!editCanNotifyWhatsapp/);
+  assert.match(src, /wa_include_ticket_doc: Boolean\(editForm\.wa_include_ticket_doc && hasTicketDoc\)/);
+  // Loan confirm must not drop the Save & WhatsApp opt-in.
+  assert.match(src, /notifyWhatsapp:\s*Boolean\(editForm\.notify_whatsapp\)/);
+  // Edit attach lists on-file docs with an explicit View control.
+  assert.match(src, /btn-screen-view-attachment-/);
+  assert.match(src, /list-screen-edit-attachments/);
+  assert.match(src, /<Eye size=\{14\} \/> View/);
+  // WhatsApp-only re-send (no save / no loan confirm) — edit + new issue form.
+  assert.match(src, /btn-screen-whatsapp-only/);
+  assert.match(src, /btn-issue-whatsapp-only/);
+  assert.match(src, /sendWhatsAppOnlyMutation/);
+  assert.match(src, /lastIssuedTicketId/);
+  assert.match(src, /\/tickets\/\$\{ticketId\}\/whatsapp-notify/);
 });
 
 test("money cells keep tabular-nums end alignment via desk-num", () => {

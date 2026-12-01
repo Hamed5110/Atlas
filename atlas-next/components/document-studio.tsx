@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Eye, FileDown, MessageCircle, Pencil, Printer, Trash2, UserRound, X } from "lucide-react";
@@ -13,6 +13,7 @@ import { CardsSkeleton, TableSkeleton } from "@/components/ui/skeleton";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
 import { api, authedFetch, download, ApiError, errorMessage } from "@/lib/api";
+import { fetchEmployeesMaster } from "@/lib/employees-master";
 import { usePrimaryCompany } from "@/lib/branding";
 import { pickPrimaryCompanyId } from "@/lib/company";
 import { fmtDate, fmtDateTime, titleCase, todayLocal } from "@/lib/format";
@@ -166,8 +167,8 @@ export function DocumentStudio({ kind }: { kind: DocumentKind }) {
     queryFn: () => api<Company[]>("/companies"),
   });
   const employees = useQuery({
-    queryKey: ["employees", "all"],
-    queryFn: () => api<Employee[]>("/employees?limit=500"),
+    queryKey: ["employees-master", "all-companies", "full_name", ""],
+    queryFn: () => fetchEmployeesMaster(),
   });
   const templates = useQuery({
     queryKey: ["document-templates"],
@@ -604,7 +605,7 @@ export function DocumentStudio({ kind }: { kind: DocumentKind }) {
                 <option value="">Select company…</option>
                 {companyOptions.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.code} — {c.name}
+                    {c.name || c.code}
                   </option>
                 ))}
               </Select>

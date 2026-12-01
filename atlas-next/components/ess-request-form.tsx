@@ -23,6 +23,10 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { AirportCombobox } from "@/components/airport-combobox";
 import { EmployeeCombobox } from "@/components/employee-combobox";
 import { toastEssWhatsApp } from "@/components/ess-whatsapp-toast";
+import {
+  CompanyCalendar,
+  type CalMonthBoard,
+} from "@/components/time-tracking/company-calendar";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -30,6 +34,7 @@ import { Field, Input, Select, Textarea } from "@/components/ui/input";
 import { PageHeader } from "@/components/ui/primitives";
 import { toast } from "@/components/ui/toast";
 import { api, ApiError, errorMessage } from "@/lib/api";
+import { fetchEmployeesMaster } from "@/lib/employees-master";
 import {
   addDaysIso,
   essDetailsChanged,
@@ -152,10 +157,12 @@ export function EssRequestForm({
   // Default edit Save must not re-notify — opt in per save ("Save & WhatsApp").
   const [notifyApprover, setNotifyApprover] = useState(!editing);
   const [attempted, setAttempted] = useState(false);
+  const [calYear, setCalYear] = useState(() => new Date().getFullYear());
+  const [calMonth, setCalMonth] = useState(() => new Date().getMonth() + 1);
 
   const employees = useQuery({
-    queryKey: ["employees", "all"],
-    queryFn: () => api<Employee[]>("/employees?limit=500"),
+    queryKey: ["employees-master", "all-companies", "full_name", ""],
+    queryFn: () => fetchEmployeesMaster(),
   });
   const requests = useQuery({
     queryKey: ["ess-requests"],
@@ -165,6 +172,14 @@ export function EssRequestForm({
     () => (employees.data ?? []).find((e) => e.id === form.employee_id) ?? null,
     [employees.data, form.employee_id]
   );
+  const companyCalendar = useQuery({
+    queryKey: ["tt-calendar-month", employee?.company_id, calYear, calMonth],
+    enabled: Boolean(employee?.company_id),
+    queryFn: () =>
+      api<CalMonthBoard>(
+        `/time-tracking/calendar/month?company_id=${employee!.company_id}&year=${calYear}&month=${calMonth}`
+      ),
+  });
   const lastTicket = useQuery({
     queryKey: ["tickets", "employee-last", employee?.code],
     enabled: Boolean(employee?.code),
@@ -207,6 +222,31 @@ export function EssRequestForm({
     }));
   const setLeaveEnd = (value: string) =>
     setForm((f) => ({ ...f, leave_end_date: value, return_date: returnTouched ? f.return_date : value }));
+  /** First click = Leave from; second = Leave to (HCM leave calendar range). */
+  const pickLeaveDay = (iso: string) => {
+    if (!form.leave_start_date || (form.leave_start_date && form.leave_end_date)) {
+      setLeaveStart(iso);
+      setForm((f) => ({
+        ...f,
+        leave_start_date: iso,
+        leave_end_date: "",
+        travel_date: travelTouched ? f.travel_date : iso,
+        return_date: returnTouched ? f.return_date : "",
+      }));
+      return;
+    }
+    if (iso < form.leave_start_date) {
+      setForm((f) => ({
+        ...f,
+        leave_start_date: iso,
+        leave_end_date: f.leave_start_date,
+        travel_date: travelTouched ? f.travel_date : iso,
+        return_date: returnTouched ? f.return_date : f.leave_start_date,
+      }));
+      return;
+    }
+    setLeaveEnd(iso);
+  };
   const applyDuration = (days: number) => {
     const from = form.leave_start_date || today;
     const to = addDaysIso(from, days - 1);
@@ -480,6 +520,30 @@ export function EssRequestForm({
                 </Button>
               ))}
             </div>
+            {employee?.company_id ? (
+              <div className="mt-4" data-testid="ess-leave-calendar">
+                <p className="mb-2 text-xs text-[var(--color-muted-foreground)]">
+                  Company calendar — red = Weekly Off, blue = Holiday. Click once for Leave from, again
+                  for Leave to.
+                </p>
+                <CompanyCalendar
+                  mode="picker"
+                  board={companyCalendar.data}
+                  loading={companyCalendar.isPending}
+                  selectedDate={form.leave_start_date || today}
+                  rangeEnd={form.leave_end_date || undefined}
+                  onSelectDate={pickLeaveDay}
+                  onMonthChange={(y, m) => {
+                    setCalYear(y);
+                    setCalMonth(m);
+                  }}
+                />
+              </div>
+            ) : (
+              <p className="mt-3 text-xs text-[var(--color-muted-foreground)]">
+                Select an employee to load the company weekly-off calendar.
+              </p>
+            )}
           </Section>
 
           {travel ? (

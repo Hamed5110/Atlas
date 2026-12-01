@@ -1025,6 +1025,17 @@
   overflow: hidden;
 }
 
+/* Brand logo: keep true colors in browser Print / Save as PDF (no ink-saver invert). */
+.allocation-print-a4 .allocation-print-logo,
+.allocation-print-a4 img.allocation-print-logo {
+  print-color-adjust: exact;
+  -webkit-print-color-adjust: exact;
+  color-adjust: exact;
+  background: transparent;
+  filter: none !important;
+  mix-blend-mode: normal;
+}
+
 /* Sidebar: the active row fades toward the reading direction; text stays on the tested active-bg pair. */
 .nav-active-row {
   background-image: linear-gradient(

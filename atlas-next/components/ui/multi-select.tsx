@@ -76,6 +76,10 @@ export function MultiSelect({
     );
   };
 
+  const visible = matches.slice(0, 200);
+  const visibleValues = visible.map((o) => o.value);
+  const allVisibleSelected =
+    visibleValues.length > 0 && visibleValues.every((v) => selected.has(v));
   const allSelected = options.length > 0 && values.length === options.length;
 
   return (
@@ -135,10 +139,26 @@ export function MultiSelect({
             <button
               type="button"
               data-testid={testId ? `${testId}-select-all` : undefined}
-              onClick={() => onChange(allSelected ? [] : options.map((o) => o.value))}
+              onClick={() => {
+                // Travel Summary pattern: Select all = visible/search hits; Clear all = empty.
+                if (allVisibleSelected && (query.trim() || allSelected)) {
+                  if (query.trim()) {
+                    const drop = new Set(visibleValues);
+                    onChange(values.filter((v) => !drop.has(v)));
+                  } else {
+                    onChange([]);
+                  }
+                  return;
+                }
+                if (query.trim()) {
+                  onChange(Array.from(new Set([...values, ...visibleValues])));
+                } else {
+                  onChange(options.map((o) => o.value));
+                }
+              }}
               className="rounded px-1.5 py-0.5 text-xs font-semibold text-[var(--color-primary)] hover:bg-[var(--color-primary-muted)]"
             >
-              {allSelected ? "Clear all" : "Select all"}
+              {allVisibleSelected ? "Clear all" : "Select all"}
             </button>
             {values.length ? (
               <button
@@ -157,7 +177,7 @@ export function MultiSelect({
                 No options match.
               </li>
             ) : (
-              matches.slice(0, 200).map((o) => {
+              visible.map((o) => {
                 const on = selected.has(o.value);
                 return (
                   <li key={o.value}>

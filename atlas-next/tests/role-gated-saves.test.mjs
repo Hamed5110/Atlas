@@ -39,10 +39,16 @@ test("Allocation save fixed defaults dual-writes manager + legacy default keys",
   assert.match(src, /btn-save-wa-defaults/);
 });
 
-test("Allocation WhatsApp desk links to Settings instead of dead distribution editor", () => {
-  const src = read("app/(app)/allocation/whatsapp/page.tsx");
-  assert.match(src, /alloc-wa-settings-link/);
-  assert.match(src, /settings\/#whatsapp-distribution-settings/);
-  assert.doesNotMatch(src, /saveDistMut/);
-  assert.doesNotMatch(src, /distDrafts/);
+test("Allocation WhatsApp desk lives in Settings; legacy route redirects", () => {
+  const desk = read("components/allocation-whatsapp-desk.tsx");
+  const redirectPage = read("app/(app)/allocation/whatsapp/page.tsx");
+  const settings = read("app/(app)/settings/page.tsx");
+  const shell = read("components/layout/app-shell.tsx");
+  assert.match(desk, /allocation-wa-desk/);
+  assert.match(desk, /id="allocation-whatsapp-settings"/);
+  assert.doesNotMatch(desk, /saveDistMut/);
+  assert.doesNotMatch(desk, /distDrafts/);
+  assert.match(redirectPage, /redirect\("\/settings#allocation-whatsapp-settings"\)/);
+  assert.match(settings, /AllocationWhatsAppDesk/);
+  assert.doesNotMatch(shell, /nav-allocation-whatsapp/);
 });

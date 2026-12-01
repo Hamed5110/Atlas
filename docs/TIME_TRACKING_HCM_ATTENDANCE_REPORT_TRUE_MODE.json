@@ -1,0 +1,76 @@
+{
+  "mode": "true-live-hcm-attendance-report",
+  "checks": [
+    {
+      "name": "R01_unit",
+      "ok": true,
+      "detail": "......                                                                   [100%] 6 passed in 0.73s "
+    },
+    {
+      "name": "R02_no_emp_dept",
+      "ok": true,
+      "detail": "Name,Code,Date,Day,Shift,TimeIn,TimeOut,Late,Status,Reporting To,Department,Nationality"
+    },
+    {
+      "name": "R03_self_repair",
+      "ok": true,
+      "detail": "contract_ok"
+    },
+    {
+      "name": "R04_ai_learn",
+      "ok": true,
+      "detail": "knowledge=atlas-hcm-local-brain-v11 touched=0"
+    },
+    {
+      "name": "L01_login",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "B01_mssql_days",
+      "ok": true,
+      "detail": "HTTP 200 count=50 sample_keys=['id', 'employee_id', 'employee_code', 'employee_name', 'department', 'nationality', 'reporting_to', 'work_date', 'day', 'shift_code', 'shift_name', 'first_in', 'last_out', 'time_in', 'time_out', 'worked_hours', 'late_minutes', 'late_clock', 'early_out_minutes', 'status']"
+    },
+    {
+      "name": "B02_no_emp_dept_payload",
+      "ok": true,
+      "detail": "has reporting_to=True nationality=True"
+    },
+    {
+      "name": "B02b_time_fields",
+      "ok": true,
+      "detail": "time_in='' late_clock='00:00'"
+    },
+    {
+      "name": "B03_report_pdf",
+      "ok": true,
+      "detail": "HTTP 200 bytes=2357 cd=attachment; filename=\"hcm-attendance.pdf\""
+    },
+    {
+      "name": "B04_pdf_filename",
+      "ok": true,
+      "detail": "attachment; filename=\"hcm-attendance.pdf\""
+    },
+    {
+      "name": "B05_report_xlsx",
+      "ok": true,
+      "detail": "HTTP 200 bytes=19931"
+    },
+    {
+      "name": "F01_ui_shell",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "F02_ui_hcm_copy",
+      "ok": true,
+      "detail": "deployed UI mentions HCM attendance / Reporting To"
+    },
+    {
+      "name": "F03_ui_no_emp_dept_label",
+      "ok": true,
+      "detail": "Emp Department absent from JS bundles"
+    }
+  ],
+  "verdict": "GREEN"
+}

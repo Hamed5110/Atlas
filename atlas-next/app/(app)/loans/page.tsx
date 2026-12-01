@@ -29,6 +29,7 @@ import { TableSkeleton } from "@/components/ui/skeleton";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
 import { api, ApiError, errorMessage } from "@/lib/api";
+import { fetchEmployeesMaster } from "@/lib/employees-master";
 import { hasRole, useAuth } from "@/lib/auth";
 import { invalidateDashboardData } from "@/lib/dashboard-insights";
 import { fmtDate, money, statusTone, titleCase, todayLocal } from "@/lib/format";
@@ -277,8 +278,8 @@ function LoansPage() {
     queryFn: () => api<Loan[]>("/loans?limit=500"),
   });
   const employees = useQuery({
-    queryKey: ["employees", "all"],
-    queryFn: () => api<Employee[]>("/employees?limit=500"),
+    queryKey: ["employees-master", "all-companies", "full_name", ""],
+    queryFn: () => fetchEmployeesMaster(),
   });
   const schedule = useQuery({
     queryKey: ["loan-schedule", scheduleFor?.id],

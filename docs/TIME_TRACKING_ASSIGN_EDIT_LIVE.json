@@ -1,0 +1,66 @@
+{
+  "mode": "live-assign-edit",
+  "checks": [
+    {
+      "name": "L00_api_health",
+      "ok": true,
+      "detail": "{\"status\":\"ok\",\"version\":\"1.0.0\",\"port\":\"3389\"}"
+    },
+    {
+      "name": "L01_login",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "L02_company",
+      "ok": true,
+      "detail": "DEFAULT 11111111-1111-1111-1111-111111111111"
+    },
+    {
+      "name": "L03_shifts",
+      "ok": true,
+      "detail": "active=1 total=1"
+    },
+    {
+      "name": "L04_employees",
+      "ok": true,
+      "detail": "eligible=50"
+    },
+    {
+      "name": "L05_bulk_assign",
+      "ok": true,
+      "detail": "HTTP 201 assigned=2 skipped=0"
+    },
+    {
+      "name": "L06_list_after_assign",
+      "ok": true,
+      "detail": "listed=3 created=2"
+    },
+    {
+      "name": "L07_edit_assignment",
+      "ok": true,
+      "detail": "HTTP 200 shift=4440ebd7-6921-427d-a7d0-657190087afe to=2026-10-14"
+    },
+    {
+      "name": "L08_verify_edit",
+      "ok": true,
+      "detail": "row_shift=4440ebd7-6921-427d-a7d0-657190087afe to=2026-10-14"
+    },
+    {
+      "name": "L09_reject_inverted_range",
+      "ok": true,
+      "detail": "HTTP 422"
+    },
+    {
+      "name": "L10_ui_route",
+      "ok": true,
+      "detail": "HTTP 200 len=12168"
+    },
+    {
+      "name": "L11_cleanup",
+      "ok": true,
+      "detail": "removed=2"
+    }
+  ],
+  "verdict": "GREEN"
+}

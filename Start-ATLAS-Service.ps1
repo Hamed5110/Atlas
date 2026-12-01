@@ -1,11 +1,14 @@
 $ErrorActionPreference = "Stop"
 
+Write-Host "DISABLED 2026-09-21: legacy Node :3355 stack retired. Use http://FOCUSSERVER:3389 (FastAPI)." -ForegroundColor Yellow
+exit 1
+
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $LogDir = Join-Path $Root "logs"
 $Node = Join-Path $env:ProgramFiles "nodejs\node.exe"
 $Npm = Join-Path $env:ProgramFiles "nodejs\npm.cmd"
 $EnvFile = Join-Path $Root ".env"
-$Frontend = Join-Path $Root "atlas-hcm-next"
+$Frontend = Join-Path $Root "atlas-next"
 $FrontendOut = Join-Path $Frontend "out"
 $StartupLog = Join-Path $LogDir "startup-service.log"
 $StdoutLog = Join-Path $LogDir "service-node-out.log"

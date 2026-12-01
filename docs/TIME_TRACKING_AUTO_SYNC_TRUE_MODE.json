@@ -1,0 +1,46 @@
+{
+  "mode": "true-live-autosync-wa",
+  "checks": [
+    {
+      "name": "L00_api",
+      "ok": true,
+      "detail": "{\"status\":\"ok\",\"version\":\"1.0.0\",\"port\":\"3389\"}"
+    },
+    {
+      "name": "L01_login",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "L02_scheduler_running",
+      "ok": true,
+      "detail": "enabled=True running=True mode=in_process sync=300s alert=60s"
+    },
+    {
+      "name": "L03_health_hint",
+      "ok": true,
+      "detail": "hint=In-process auto: sync every 300s \u00b7 WA every 60s last_sched=None"
+    },
+    {
+      "name": "L04_tick",
+      "ok": true,
+      "detail": "HTTP 200 sync_ok=True alerts=True"
+    },
+    {
+      "name": "L05_schedule_trigger_logged",
+      "ok": true,
+      "detail": "new_schedule_rows=1 sample={'id': '3974dbde-b164-4571-8936-c37c1c5c0baa', 'started_at': '2026-09-14T11:03:31.446774+00:00', 'finished_at': '2026-09-14T11:03:31.665583+00:00', 'trigger': 'schedule', 'status': 'success', 'fetched': 1333, 'inserted': 1, 'updated': 0, 'skipped': 1285, 'rejected': 47, 'watermark_before': 423824, 'watermark_after': 423825, 'error_message': None}"
+    },
+    {
+      "name": "L06_process_wa_button_api",
+      "ok": true,
+      "detail": "HTTP 200 {'sent': 0, 'failed': 0, 'skipped': 0, 'pending': 0, 'heal': {'ready': True, 'instance': 'atlas-smoke-test'}}"
+    },
+    {
+      "name": "L07_ui",
+      "ok": true,
+      "detail": "HTTP 200"
+    }
+  ],
+  "verdict": "GREEN"
+}

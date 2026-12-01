@@ -39,6 +39,7 @@ function AuditPage() {
   const t = useT();
   const [search, setSearch] = useState("");
   const [actionFilter, setActionFilter] = useState("");
+  const [iamOnly, setIamOnly] = useState(false);
   const [expanded, setExpanded] = useState<number | null>(null);
 
   const events = useQuery({
@@ -49,13 +50,14 @@ function AuditPage() {
   const filtered = useMemo(() => {
     const term = search.trim().toLowerCase();
     return (events.data?.events ?? []).filter((e) => {
+      if (iamOnly && e.entity_type !== "user" && e.entity_type !== "role") return false;
       if (actionFilter && e.action !== actionFilter) return false;
       if (!term) return true;
       return [e.actor, e.entity_type, entityLabel(e.entity_type), e.entity_id, e.action]
         .filter(Boolean)
         .some((v) => String(v).toLowerCase().includes(term));
     });
-  }, [events.data, search, actionFilter]);
+  }, [events.data, search, actionFilter, iamOnly]);
 
   const actions = useMemo(
     () => [...new Set((events.data?.events ?? []).map((e) => e.action))].sort(),
@@ -78,6 +80,19 @@ function AuditPage() {
               <CardDescription>Newest first — click a row to inspect the change payload</CardDescription>
             </div>
             <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+              <button
+                type="button"
+                aria-pressed={iamOnly}
+                onClick={() => setIamOnly((v) => !v)}
+                className={cn(
+                  "h-9 rounded-[var(--radius-sm)] border px-3 text-xs font-semibold cursor-pointer",
+                  iamOnly
+                    ? "border-[var(--color-primary)] bg-[var(--color-primary-muted)] text-[var(--color-primary)]"
+                    : "border-[var(--color-border)] bg-white text-[var(--color-muted-foreground)]"
+                )}
+              >
+                IAM only
+              </button>
               <Select
                 aria-label="Filter by action"
                 value={actionFilter}

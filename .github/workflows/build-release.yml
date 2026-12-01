@@ -47,7 +47,7 @@ jobs:
           cache: "npm"
           cache-dependency-path: |
             package-lock.json
-            atlas-hcm-next/package-lock.json
+            atlas-next/package-lock.json
 
       - name: Install backend dependencies
         shell: pwsh
@@ -55,7 +55,7 @@ jobs:
 
       - name: Install frontend dependencies
         shell: pwsh
-        working-directory: atlas-hcm-next
+        working-directory: atlas-next
         run: npm ci
 
       - name: Setup WiX Toolset v7

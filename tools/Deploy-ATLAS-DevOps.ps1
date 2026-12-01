@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
-$Frontend = Join-Path $Root "atlas-hcm-next"
+$Frontend = Join-Path $Root "atlas-next"
 $ReportDir = Join-Path $Root "test-reports"
 $LogDir = Join-Path $Root "logs"
 $Node = Join-Path $env:ProgramFiles "nodejs\node.exe"

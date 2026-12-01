@@ -141,12 +141,12 @@ function Invoke-InstallTroubleshooter {
         Add-SetupCheck "ODBC SQL Server driver availability" "WARN" @{ message = "No installed ODBC drivers were found in registry." }
     }
 
-    foreach ($folder in @("database", "atlas-hcm-next", "tests", "tools")) {
+    foreach ($folder in @("database", "atlas-next", "tests", "tools")) {
         $path = Join-Path $PSScriptRoot $folder
         Add-SetupCheck "Required folder: $folder" ($(if (Test-Path $path) { "PASS" } else { "FAIL" })) @{ path = $path }
     }
 
-    foreach ($file in @("server.js", "package.json", "atlas-hcm-next\package.json", "database\ATLAS_MSSQL_Schema.sql")) {
+    foreach ($file in @("server.js", "package.json", "atlas-next\package.json", "database\ATLAS_MSSQL_Schema.sql")) {
         $path = Join-Path $PSScriptRoot $file
         Add-SetupCheck "Required file: $file" ($(if (Test-Path $path) { "PASS" } else { "FAIL" })) @{ path = $path }
     }
@@ -179,7 +179,7 @@ function Install-AtlasNodePackages {
     if ($LASTEXITCODE -ne 0) { throw "Backend npm install failed with exit code $LASTEXITCODE." }
 
     Write-Host "Installing frontend Node packages..."
-    Push-Location ".\atlas-hcm-next"
+    Push-Location ".\atlas-next"
     try {
         npm install
         if ($LASTEXITCODE -ne 0) { throw "Frontend npm install failed with exit code $LASTEXITCODE." }
@@ -194,7 +194,7 @@ function Build-AtlasFrontendExport {
         return
     }
     Write-Host "Building frontend export for full Windows/server bundle..."
-    Push-Location ".\atlas-hcm-next"
+    Push-Location ".\atlas-next"
     try {
         npm run build
         if ($LASTEXITCODE -ne 0) { throw "Frontend build failed with exit code $LASTEXITCODE." }

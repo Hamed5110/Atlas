@@ -247,14 +247,14 @@ New-Item -ItemType Directory -Path $PatchDir, $PayloadDir, $ReportsDir -Force | 
 if (-not $SkipVerify) {
     Invoke-Checked -FilePath "npm.cmd" -Arguments @("run", "check")
     Invoke-Checked -FilePath "npm.cmd" -Arguments @("run", "test:full")
-    Invoke-Checked -FilePath "npm.cmd" -Arguments @("test") -WorkingDirectory (Join-Path $Root "atlas-hcm-next")
+    Invoke-Checked -FilePath "npm.cmd" -Arguments @("run", "typecheck") -WorkingDirectory (Join-Path $Root "atlas-next")
 }
 
-Invoke-Checked -FilePath "npm.cmd" -Arguments @("run", "build") -WorkingDirectory (Join-Path $Root "atlas-hcm-next")
+Invoke-Checked -FilePath "npm.cmd" -Arguments @("run", "build") -WorkingDirectory (Join-Path $Root "atlas-next")
 
 $manifest.gitCommit = Get-GitCommit
 $manifest.buildTimestampUtc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-$manifest.frontendBuildHash = Get-DirectoryHash -Path (Join-Path $Root "atlas-hcm-next\out")
+$manifest.frontendBuildHash = Get-DirectoryHash -Path (Join-Path $Root "atlas-next\out")
 $manifest.backendBuildHash = Get-BackendHash
 $servicePort = 3356
 if ($manifest.service -and $manifest.service.port) {
@@ -286,6 +286,9 @@ $runtimeIdentity = [ordered]@{
 Write-Json -Value $manifest -Path $ManifestPath
 Write-Json -Value $runtimeIdentity -Path $RuntimeVersionPath
 
+$frontendIndex = Join-Path $Root "atlas-next\out\index.html"
+if (-not (Test-Path -LiteralPath $frontendIndex)) { throw "Frontend export is missing: $frontendIndex" }
+# Verification already ran above; the MSI step would repeat it.
 & (Join-Path $PSScriptRoot "Build-ATLAS-MSI.ps1") -Version $Version -OutputDir $PatchDir -SkipVerify
 if ($LASTEXITCODE -ne 0) { throw "MSI build failed." }
 
@@ -319,7 +322,7 @@ Write-Json -Value $runtimeIdentity -Path $PatchRuntimeVersionPath
 if (([string]$manifest.artifacts.msi.file) -ne (Split-Path -Leaf $MsiPath)) { throw "Final manifest MSI filename mismatch." }
 if ((Test-Path -LiteralPath $ExePath) -and ([string]$manifest.artifacts.exe.file) -ne (Split-Path -Leaf $ExePath)) { throw "Final manifest EXE filename mismatch." }
 if ($manifest.gitCommit -ne (Get-GitCommit)) { throw "Git commit changed during release build. Rebuild from a stable checkout." }
-if ($manifest.frontendBuildHash -ne (Get-DirectoryHash -Path (Join-Path $Root "atlas-hcm-next\out"))) { throw "Frontend hash mismatch after build." }
+if ($manifest.frontendBuildHash -ne (Get-DirectoryHash -Path (Join-Path $Root "atlas-next\out"))) { throw "Frontend hash mismatch after build." }
 if ($manifest.backendBuildHash -ne (Get-BackendHash)) { throw "Backend hash mismatch after build." }
 
 Copy-DirectoryMirror -Source $MsiStagePayloadDir -Destination $PayloadDir

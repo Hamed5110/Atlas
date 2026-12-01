@@ -1,0 +1,71 @@
+{
+  "mode": "true-live-hr-number-change",
+  "checks": [
+    {
+      "name": "A01_login",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "A02_company",
+      "ok": true,
+      "detail": "11111111-1111-1111-1111-111111111111"
+    },
+    {
+      "name": "A03_seed_stale_hr",
+      "ok": true,
+      "detail": "HTTP 200 body={\"ok\":true,\"alert_buffer_minutes\":15,\"hr_whatsapp\":\"97334130996\",\"escalation_whatsapp\":\"\",\"recipient_sync\":{\"queue_updat"
+    },
+    {
+      "name": "A04_db_is_stale",
+      "ok": true,
+      "detail": "db_hr=97334130996"
+    },
+    {
+      "name": "A05_test_send_http",
+      "ok": true,
+      "detail": "HTTP 200 ok=True settings_saved=True results=[{'to': '97339999635', 'role': 'hr', 'ok': True, 'fallback_used': False, 'rows': 40, 'file_name': 'test_late_2026-09-16_hr.pdf', 'layout_version': 'V3-ONELINE-DATE', 'artifact_id': '2a3777e8-7113-43c3-9fcd-64f6dbc2353b'}]"
+    },
+    {
+      "name": "A06_sent_to_form_hr",
+      "ok": true,
+      "detail": "expected=97339999635 got=97339999635 (must NOT be stale 97334130996)"
+    },
+    {
+      "name": "A07_settings_saved_flag",
+      "ok": true,
+      "detail": "settings_saved=True hr_whatsapp=97339999635"
+    },
+    {
+      "name": "A08_response_hr_matches",
+      "ok": true,
+      "detail": "hr_whatsapp=97339999635"
+    },
+    {
+      "name": "A09_db_updated",
+      "ok": true,
+      "detail": "db_hr=97339999635"
+    },
+    {
+      "name": "A10_reseed_stale",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "A11_query_override_send",
+      "ok": true,
+      "detail": "HTTP 200 to=97339999635 ok=True"
+    },
+    {
+      "name": "A12_ui_deployed",
+      "ok": true,
+      "detail": "chunks_with_save_then_send=1"
+    },
+    {
+      "name": "A13_restore_target_hr",
+      "ok": true,
+      "detail": "97339999635"
+    }
+  ],
+  "verdict": "GREEN"
+}

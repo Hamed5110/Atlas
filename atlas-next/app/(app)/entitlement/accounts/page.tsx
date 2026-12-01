@@ -2,13 +2,14 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
+import { EmployeeCombobox } from "@/components/employee-combobox";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Field, Select } from "@/components/ui/input";
 import { PageHeader } from "@/components/ui/primitives";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { api } from "@/lib/api";
+import { useEmployeesMaster } from "@/lib/employees-master";
 import { useT } from "@/lib/i18n";
-import type { Employee } from "@/lib/types";
 
 export default function EntitlementAccountsPage() {
   const t = useT();
@@ -16,10 +17,7 @@ export default function EntitlementAccountsPage() {
   const [employeeId, setEmployeeId] = useState("");
   const [fiscalYear, setFiscalYear] = useState(String(year));
 
-  const employees = useQuery({
-    queryKey: ["employees", "all"],
-    queryFn: () => api<Employee[]>("/employees?limit=500"),
-  });
+  const employees = useEmployeesMaster({ activeOnly: true });
 
   const balance = useQuery({
     queryKey: ["entitlement-balance", employeeId, fiscalYear],
@@ -44,15 +42,17 @@ export default function EntitlementAccountsPage() {
       <PageHeader title={t("page.accounts.title")} subtitle={t("page.accounts.subtitle")} />
       <Card className="mb-4">
         <CardContent className="grid gap-3 p-4 sm:grid-cols-3 sm:items-end">
-          <Field label="Employee">
-            <Select data-testid="select-employee" value={employeeId} onChange={(e) => setEmployeeId(e.target.value)}>
-              <option value="">Select…</option>
-              {(employees.data ?? []).map((e) => (
-                <option key={e.id} value={e.id}>
-                  {e.code} — {e.full_name}
-                </option>
-              ))}
-            </Select>
+          <Field label="Employee" hint="People master — type to search">
+            <EmployeeCombobox
+              employees={employees.data ?? []}
+              value={employeeId}
+              onChange={setEmployeeId}
+              allowEmpty
+              emptyLabel="Select employee…"
+              placeholder="Search name or code…"
+              activeOnly={false}
+              data-testid="select-employee"
+            />
           </Field>
           <Field label="Fiscal year">
             <Select data-testid="select-fiscal-year" value={fiscalYear} onChange={(e) => setFiscalYear(e.target.value)}>
@@ -78,40 +78,33 @@ export default function EntitlementAccountsPage() {
         <CardContent className="grid grid-cols-2 gap-3 sm:grid-cols-5">
           <div>
             <p className="text-xs uppercase text-[var(--color-muted-foreground)]">Opening</p>
-            <p className="text-lg font-bold" data-testid="text-opening-balance">
-              {account ? Number(account.opening_balance).toFixed(2) : "—"}
-            </p>
+            <p className="text-lg font-semibold">{account?.opening_balance ?? "—"}</p>
           </div>
           <div>
             <p className="text-xs uppercase text-[var(--color-muted-foreground)]">Accruals</p>
-            <p className="text-lg font-bold" data-testid="text-accruals">
-              {account ? Number(account.accruals).toFixed(2) : "—"}
-            </p>
+            <p className="text-lg font-semibold">{account?.accruals ?? "—"}</p>
           </div>
           <div>
             <p className="text-xs uppercase text-[var(--color-muted-foreground)]">Used</p>
-            <p className="text-lg font-bold" data-testid="text-used">
-              {account ? Number(account.used_amount).toFixed(2) : "—"}
-            </p>
+            <p className="text-lg font-semibold">{account?.used_amount ?? "—"}</p>
           </div>
           <div>
             <p className="text-xs uppercase text-[var(--color-muted-foreground)]">Adjustments</p>
-            <p className="text-lg font-bold" data-testid="text-adjustments">
-              {account ? Number(account.adjustments).toFixed(2) : "—"}
-            </p>
+            <p className="text-lg font-semibold">{account?.adjustments ?? "—"}</p>
           </div>
           <div>
-            <p className="text-xs uppercase text-[var(--color-muted-foreground)]">Current</p>
-            <p className="text-lg font-bold" data-testid="text-current-balance">
-              {account ? Number(account.current_balance).toFixed(2) : "—"}
-            </p>
+            <p className="text-xs uppercase text-[var(--color-muted-foreground)]">Balance</p>
+            <p className="text-lg font-semibold">{account?.current_balance ?? "—"}</p>
           </div>
         </CardContent>
       </Card>
 
-      <Card>
+      <Card data-testid="card-transactions">
+        <CardHeader>
+          <CardTitle>Transactions</CardTitle>
+        </CardHeader>
         <CardContent className="p-0">
-          <Table data-testid="table-transaction-history">
+          <Table>
             <THead>
               <TR>
                 <TH>Type</TH>
@@ -119,12 +112,10 @@ export default function EntitlementAccountsPage() {
               </TR>
             </THead>
             <TBody>
-              {(balance.data?.transactions ?? []).map((t) => (
-                <TR key={t.id} data-testid={`row-transaction-${t.id}`}>
-                  <TD>
-                    <span data-testid={`badge-txn-type-${t.txn_type}`}>{t.txn_type}</span>
-                  </TD>
-                  <TD>{Number(t.amount).toFixed(2)}</TD>
+              {(balance.data?.transactions ?? []).map((txn) => (
+                <TR key={txn.id}>
+                  <TD>{txn.txn_type}</TD>
+                  <TD>{txn.amount}</TD>
                 </TR>
               ))}
             </TBody>

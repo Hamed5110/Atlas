@@ -32,6 +32,11 @@ interface LeaveItem {
   employee_name: string;
   leave_start_date: string;
   leave_end_date: string;
+  /** Purpose text for one-way (Return booked later / Return back ticket) when no leave end. */
+  leave_end_display?: string;
+  one_way_status?: string;
+  /** False for outbound return-booked-later — Employee cancel only until return-back exists. */
+  can_mark_returned?: boolean;
   due_back_date: string;
   status: LeaveStatus;
   outcome?: LeaveOutcome | null;
@@ -39,6 +44,24 @@ interface LeaveItem {
   leave_days: number;
   actual_return_date: string | null;
   return_note: string;
+}
+
+function isOneWayPurpose(value: string | undefined | null): boolean {
+  const v = (value || "").trim();
+  return (
+    v === "Return booked later" ||
+    v === "Return back ticket" ||
+    v === "Cancellation"
+  );
+}
+
+function endCellLabel(item: LeaveItem): string {
+  const display = (item.leave_end_display || "").trim();
+  if (isOneWayPurpose(display) || isOneWayPurpose(item.one_way_status)) {
+    return display || (item.one_way_status || "").trim() || item.leave_end_date;
+  }
+  if (display && !/^\d{4}-\d{2}-\d{2}/.test(display)) return display;
+  return fmtDate(item.leave_end_date);
 }
 
 interface LeaveTrackerData {
@@ -238,6 +261,12 @@ export function LeaveTracker({
     item.status === "upcoming" ||
     item.status === "cancelled";
 
+  const canMarkReturned = (item: LeaveItem) => {
+    if (item.status === "cancelled") return false;
+    if (item.can_mark_returned === false) return false;
+    return true;
+  };
+
   return (
     <Card id="leave-tracker" className="mt-6" data-testid="leave-tracker">
       <CardHeader>
@@ -341,10 +370,16 @@ export function LeaveTracker({
                     </td>
                     <td className="py-2.5 pr-3 whitespace-nowrap">{fmtDate(item.leave_start_date)}</td>
                     <td className="py-2.5 pr-3 whitespace-nowrap">
-                      {fmtDate(item.leave_end_date)}
-                      <p className="text-xs text-[var(--color-muted-foreground)]">
-                        {item.leave_days} {t("leave.days")}
-                      </p>
+                      {endCellLabel(item)}
+                      {!isOneWayPurpose(item.one_way_status) && !isOneWayPurpose(item.leave_end_display) ? (
+                        <p className="text-xs text-[var(--color-muted-foreground)]">
+                          {item.leave_days} {t("leave.days")}
+                        </p>
+                      ) : item.one_way_status ? (
+                        <p className="text-xs text-[var(--color-muted-foreground)]">
+                          {item.one_way_status}
+                        </p>
+                      ) : null}
                     </td>
                     <td className="py-2.5 pr-3">
                       <Badge variant={VARIANT[item.status]}>{t(`leave.status.${item.status}`)}</Badge>
@@ -366,7 +401,7 @@ export function LeaveTracker({
                         role="group"
                         aria-label={`Actions for ${item.employee_name}`}
                       >
-                        {item.status !== "cancelled" ? (
+                        {canMarkReturned(item) ? (
                           <Button
                             size="sm"
                             variant={item.status === "returned" ? "outline" : "default"}
@@ -417,7 +452,9 @@ export function LeaveTracker({
         title={t("leave.markTitle")}
         description={
           marking
-            ? `${marking.employee_name} · ${fmtDate(marking.leave_start_date)} → ${fmtDate(marking.leave_end_date)} · ${t("leave.dueBack")} ${fmtDate(marking.due_back_date)}`
+            ? isOneWayPurpose(marking.one_way_status) || isOneWayPurpose(marking.leave_end_display)
+              ? `${marking.employee_name} · ${endCellLabel(marking)} · ${fmtDate(marking.leave_start_date)}`
+              : `${marking.employee_name} · ${fmtDate(marking.leave_start_date)} → ${fmtDate(marking.leave_end_date)} · ${t("leave.dueBack")} ${fmtDate(marking.due_back_date)}`
             : undefined
         }
         footer={
@@ -463,7 +500,10 @@ export function LeaveTracker({
         title={t("leave.cancelTitle")}
         description={
           cancelling
-            ? `${cancelling.employee_name} · ${fmtDate(cancelling.leave_start_date)} → ${fmtDate(cancelling.leave_end_date)}`
+            ? isOneWayPurpose(cancelling.one_way_status) ||
+              isOneWayPurpose(cancelling.leave_end_display)
+              ? `${cancelling.employee_name} · ${endCellLabel(cancelling)} · ${fmtDate(cancelling.leave_start_date)}`
+              : `${cancelling.employee_name} · ${fmtDate(cancelling.leave_start_date)} → ${fmtDate(cancelling.leave_end_date)}`
             : undefined
         }
         footer={

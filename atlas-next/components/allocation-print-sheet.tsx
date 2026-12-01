@@ -96,7 +96,11 @@ export function AllocationPrintSheet({
       <header className="border-b border-[var(--color-primary-emphasis)] pb-3 text-center">
         {logo ? (
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={logo} alt={company?.name || "Company"} className="mx-auto h-14 w-14 object-contain" />
+          <img
+            src={logo}
+            alt={company?.name || "Company"}
+            className="allocation-print-logo mx-auto h-14 w-auto max-w-[7.5rem] object-contain"
+          />
         ) : (
           <>
             <p className="text-base font-bold text-[var(--color-primary-emphasis)]">{company?.name || "Company"}</p>

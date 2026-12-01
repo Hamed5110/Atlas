@@ -1,54 +1,43 @@
 # ATLAS Project Structure
 
-## Active Applications
+**Canonical blueprint:** [docs/APPLICATION_ARCHITECTURE_BLUEPRINT.md](docs/APPLICATION_ARCHITECTURE_BLUEPRINT.md)
 
-### Legacy (production today)
-- `server.js` - Backend API on port **3355**
-- `atlas-hcm-next/` - Frontend build served by legacy API
-- `start-atlas.ps1` - Starts legacy backend
+**Runtime code map:** `C:\HCM Airfare\STRUCTURE.md` — directory purposes, key files, the one-database
+rule (MSSQL `HCM_Airfare_Management` only) and where to add new code. Its paths are checked by
+`tests/unit/test_structure_doc.py` in that repository.
 
-### ATLAS Platform 3.0 (clean rebuild)
-- `atlas-platform/` - Modern monorepo (TypeScript API + Next.js UI)
-- Port **3360** — runs alongside legacy without conflict
-- See [atlas-platform/README.md](atlas-platform/README.md)
+## Golden path (production)
 
-```powershell
-cd .\atlas-platform
-.\start-atlas.ps1
-```
+| Component | Path | Port / note |
+|-----------|------|-------------|
+| Runtime API | `C:\HCM Airfare` | **:3389** |
+| Production UI | `atlas-next/` → HCM `interface/web_dist_next` | static export |
+| WhatsApp | HCM `evolution-api` | **:8080** |
+| Local AI | HCM `ai_agent/` + Ollama | train via `/v1/ai/support/train` |
 
-### Canonical Python platform
-- `airfare_management/` - Python 3.11+ Clean Architecture implementation
-  - PySide6 desktop client + FastAPI + SQLAlchemy 2 / MSSQL
-  - See [airfare_management/README.md](airfare_management/README.md)
-  - Architecture decisions: [airfare_management/docs/architecture.md](airfare_management/docs/architecture.md)
+Deploy: `scripts/health-check-3389.ps1` (build atlas-next → robocopy → gates).
 
-## Organized Folders
+## Active folders (this repo)
 
-- `database/` - SQL schema and database scripts.
-- `docs/` - Word documentation and reference files.
-- `deployment/` - IIS/network deployment helpers.
-- `scripts/` - Maintenance scripts such as clearing old business data.
-- `tests/` - Backend smoke tests.
-- `logs/` - Backend runtime logs.
+- `atlas-next/` — Production Next.js UI
+- `scripts/` — Deploy + Red Team (`verify_master_redteam_vv.py` + thin wrappers)
+- `tests/` — Playwright e2e against `:3389`
+- `docs/` — Runbooks and architecture
+- `database/`, `tools/`, `extensions/` — SQL / deploy / portal extension
+- `_quarantine/` — Soft-delete soak (do not hard-delete until soak ends)
+- `_archive/legacy/` — Former parallel apps (atlas-hcm-next, platform, cores, …)
 
-## Maintenance
+## Retired from golden path
 
-To clear only business data while keeping users and login records:
+Do **not** start these for production work:
 
-```powershell
-node .\scripts\clear-business-data.cjs
-```
+- Legacy Node `:3355` / `server.js` / `start-atlas.ps1`
+- Archived trees under `_archive/legacy/`
 
-To start the active backend:
+## Red Team
 
 ```powershell
-.\start-atlas.ps1
+py -3 .\scripts\verify_master_redteam_vv.py --skip-playwright --base http://127.0.0.1:3389
 ```
 
-Build the static frontend once (if needed):
-
-```powershell
-cd .\atlas-hcm-next
-npm run build
-```
+Sibling `verify_*_redteam_vv.py` scripts are thin wrappers that run the suite under `scripts/suites/`.

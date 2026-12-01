@@ -1,0 +1,76 @@
+{
+  "mode": "true-reports-hcm-attendance",
+  "checks": [
+    {
+      "name": "R01_no_emp_dept",
+      "ok": true,
+      "detail": "Name,Code,Date,Day,Shift,TimeIn,TimeOut,Late,Status,Reporting To,Department,Nationality"
+    },
+    {
+      "name": "R02_name_wider",
+      "ok": true,
+      "detail": "Name=2.6 Code=1.0"
+    },
+    {
+      "name": "R03_rm_wider",
+      "ok": true,
+      "detail": "RM=2.6"
+    },
+    {
+      "name": "R04_pdf_bytes",
+      "ok": true,
+      "detail": "bytes=2737"
+    },
+    {
+      "name": "R05_pdf_wrap_engine",
+      "ok": true,
+      "detail": "pdf structure ok bytes=2737"
+    },
+    {
+      "name": "R06_paragraph_wrap",
+      "ok": true,
+      "detail": "Paragraph wrap in build_pdf_report"
+    },
+    {
+      "name": "L01_login",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "B01_detail",
+      "ok": false,
+      "detail": "HTTP 422 count=None cols=None"
+    },
+    {
+      "name": "B02_cols",
+      "ok": false,
+      "detail": "[]"
+    },
+    {
+      "name": "B03_export_pdf",
+      "ok": false,
+      "detail": "HTTP 422 bytes=752"
+    },
+    {
+      "name": "B04_export_xlsx",
+      "ok": false,
+      "detail": "HTTP 422"
+    },
+    {
+      "name": "F01_reports_ui",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "F02_tile",
+      "ok": true,
+      "detail": "catalog tile in SPA"
+    },
+    {
+      "name": "F03_tile_wrap_css",
+      "ok": true,
+      "detail": "tile text wrap classes"
+    }
+  ],
+  "verdict": "RED"
+}

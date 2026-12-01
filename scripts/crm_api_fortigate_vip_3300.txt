@@ -1,0 +1,35 @@
+# CRM_API — FortiGate VIP + policy (paste in FortiGate CLI)
+# Maps public 95.84.65.62:3300 -> 192.168.15.128:3300 (PC portproxy -> Evolution :8080)
+# Adjust "wan" if your WAN interface is wan1 / port1 / etc.
+# Does NOT touch Evolution or Airfare WhatsApp instances.
+
+config firewall vip
+    edit "CRM_API_WA_3300"
+        set extintf "wan"
+        set extip 95.84.65.62
+        set mappedip "192.168.15.128"
+        set portforward enable
+        set protocol tcp
+        set extport 3300
+        set mappedport 3300
+    next
+end
+
+config firewall policy
+    edit 0
+        set name "CRM_API_WA_3300_ALLOW"
+        set srcintf "wan"
+        set dstintf "internal"
+        set action accept
+        set srcaddr "all"
+        set dstaddr "CRM_API_WA_3300"
+        set schedule "always"
+        set service "ALL"
+        set logtraffic all
+    next
+end
+
+# After paste: from outside LAN, test http://95.84.65.62:3300/
+# Then Centrahub Base URL = http://95.84.65.62:3300
+# Client ID = CENTRAHUB
+# Client Secret = CENTRAHUB instance apikey only (not global)

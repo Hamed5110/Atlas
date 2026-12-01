@@ -51,3 +51,22 @@ airfare_management/.coverage
 .pdf_fonts/
 tmp_*.pdf
 tmp_*.txt
+
+# Local installer folders (installer/v3/package-local.ps1)
+release/ATLAS-HCM-*/
+
+# Local scratch / archives (never push)
+.tmp-*/
+_archive/
+_quarantine/
+new backup/
+.cursor/
+tests/e2e/.auth.json
+
+docs/chat-handoff/**/transcript.jsonl
+docs/chat-handoff/**/segment_0*.md
+!docs/chat-handoff/**/segment_045.md
+
+
+web_dist_next/
+

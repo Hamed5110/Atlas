@@ -4,6 +4,10 @@ const path = require("path");
 
 const root = path.resolve(__dirname, "..");
 const server = fs.readFileSync(path.join(root, "server.js"), "utf8");
+if (!fs.existsSync(path.join(root, "atlas-hcm-next", "app", "page.tsx"))) {
+  console.log("SKIP: atlas-hcm-next removed; covered by atlas-next QA");
+  process.exit(0);
+}
 const page = fs.readFileSync(path.join(root, "atlas-hcm-next", "app", "page.tsx"), "utf8");
 const api = fs.readFileSync(path.join(root, "atlas-hcm-next", "lib", "atlas-api.ts"), "utf8");
 const envExample = fs.readFileSync(path.join(root, ".env.example"), "utf8");

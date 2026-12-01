@@ -103,8 +103,8 @@ $requiredFiles = @(
     "server.js",
     "package.json",
     ".env",
-    "atlas-hcm-next\package.json",
-    "atlas-hcm-next\next.config.mjs",
+    "atlas-next\package.json",
+    "atlas-next\next.config.ts",
     "tools\Deploy-ATLAS-DevOps.ps1",
     "tools\Verify-ATLAS-Environment.ps1"
 )
@@ -124,7 +124,7 @@ if ($missing.Count -eq 0) {
     Add-Check "Consolidate development environment" "FAIL" @{ missing = $missing }
 }
 
-$sourcePath = Join-Path $Root "atlas-hcm-next\app\page.tsx"
+$sourcePath = Join-Path $Root "atlas-next\app\page.tsx"
 $source = Get-Content $sourcePath -Raw
 $hrefMatches = [regex]::Matches($source, 'href="([^"]+)"')
 $seen = @{}
